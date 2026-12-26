@@ -1,0 +1,40 @@
+{
+  "network": "testnet",
+  "network_passphrase": "Test SDF Network ; September 2015",
+  "rpc_url": "https://soroban-testnet.stellar.org",
+  "horizon_url": "https://horizon-testnet.stellar.org",
+  "explorer_base": "https://stellar.expert/explorer/testnet",
+  "deployed_at": "2026-12-26",
+  "accounts": {
+    "admin": "GAQOGOCP3LZ4VVTDAIWNETTF4JDLYPXMGBX7JSHW6FPFYEJ3CVZEYST6",
+    "funder": "GBJSB7RLY2TZTTHTO5H663IARVN3PP7N6MYJ6DCYRHCV2FHICTOKFR5S",
+    "verifier": "GANS7ZVI4XC4FHXVCMXO4GXDDY2XZMV6ZBR7PYJR67RR4D43WAIN5CAM",
+    "cooperative": "GBVEUJPIFGZWXAJIXJ5EACDWXKEZLPSYW2YSUDMLV2HPT3SXADI42DE6"
+  },
+  "contracts": {
+    "project_registry": "CCAFVUFIBP3J2FBSXLLABCSZDQOLN2CKYQLD4UBUYIACIUSQMPB25VRI",
+    "evidence_verification": "CCBMITRWFER6CIRXRCKP3RYIMCVHS5N77JVVVHAXLM5EIYCLT4EVKAXU",
+    "funding_escrow": "CDCVWID4FFPJYI5YW32JUDQ7WRVSHKBSYPG5Y7L2PSKRTFWQXHYXMDTN",
+    "native_xlm_sac": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC"
+  },
+  "transactions": {
+    "deploy_project_registry": "4bcd59eccf6ae67c12b913dad3141afa5383c2e09d95cc246b37eaa71a11af2f",
+    "deploy_evidence_verification": "513e59f282040b28db694df65118b6585d7bf0d68a51da6afc60369b50c96905",
+    "deploy_funding_escrow": "8eaed1a63f5ca8134cd32a1ea901649645e8f203e7277fa0533891736d750920",
+    "init_project_registry": "b84a952abffce3eaa92e3e14f2e556ba7c7d4dead7b1ea03dc234695ed649230",
+    "init_evidence_verification": "1142e6c2987c5ae201d21bcc64b056b573593ea055f545288ea9ae3a92a053be",
+    "init_funding_escrow": "31f371b6239888e706451325f3182717813da68c387857c918f866c9b7ad0cf3",
+    "register_project": "9bcc5d4a5219b1cf84cb76499cb12c18f2a31ac679622d14eddf9459318dc01f",
+    "authorize_verifier": "4ae7f57c13fc2bc9dc9b12ef4b7503bc9c6692ef4b872373fe0905f6b9c245ef",
+    "commit_evidence": "be50f6f478cc2180c8822016a0a53f71c7dca7f00488d404f2b2861663db820c",
+    "record_verification": "4e8cf2686da2e9ea9accd3cfc021b3c3ba8a87d94618e85339f227ebe2d350ca",
+    "create_agreement": "7f813456844f227a41a1a1b0d50811ae131134d6821236fb8affb2453d9c79fa",
+    "add_approver": "35c5cefd20fec536e8af61bc105c7e9985adf204fd4192eaaa8b7452f7cf5437",
+    "fund_by_funder": "54ffbf0dce37949ebe66f9d264ae5b4544eeb02f204dca804e6aea71e9aebdb9",
+    "fund_by_coop_pool": "65c9f368fd63b78b8c3c85cd3614540b6f41653e119d13b59d2cf95fb4130084",
+    "add_rbf_milestone": "6eeb283cc01d6bd62e4a72f7fee03c05ed1a3117735d4df7ec1c635349bf5a4f",
+    "approve_milestone_funder": "da6e355d629c7fe3d64724e4aa3ed404a28cd95e84ad1b2d886d38c14f1c72a4",
+    "approve_milestone_verifier": "f3efac242a3819b06ac37b81748ea4d0363e63e66d110f1303716d8d271dd712",
+    "release_rbf_milestone": "620dc45f12b1e3bf8fafef89647a875152af46654aff07ab627d67f892659f1a"
+  }
+}
