@@ -1,0 +1,14 @@
+[package]
+name = "agriverity-funding-escrow"
+version = "0.2.0"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+soroban-sdk = "23.5.3"
+
+[dev-dependencies]
+soroban-sdk = { version = "23.5.3", features = ["testutils"] }
+agriverity-evidence-verification = { path = "../evidence-verification" }
