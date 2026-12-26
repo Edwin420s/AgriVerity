@@ -421,4 +421,228 @@ impl FundingEscrow {
         Ok(milestone)
     }
 
+    pub fn approve_milestone(
+        env: Env,
+        agreement_id: u64,
+        milestone_id: u64,
+        approver: Address,
+    ) -> Result<Milestone, EscrowError> {
+        require_not_paused(&env)?;
+        approver.require_auth();
+
+        let approvers: Vec<Address> = env
+            .storage()
+            .persistent()
+            .get(&DataKey::Approvers(agreement_id))
+            .ok_or(EscrowError::AgreementNotFound)?;
+        if !approvers.contains(&approver) {
+            return Err(EscrowError::NotAuthorizedApprover);
+        }
+
+        let mkey = DataKey::Milestone(agreement_id, milestone_id);
+        let mut milestone: Milestone = env
+            .storage()
+            .persistent()
+            .get(&mkey)
+            .ok_or(EscrowError::MilestoneNotFound)?;
+
+        if milestone.released {
+            return Err(EscrowError::MilestoneAlreadyReleased);
+        }
+        if milestone.disputed {
+            return Err(EscrowError::MilestoneDisputed);
+        }
+        if milestone.approvals.contains(&approver) {
+            return Err(EscrowError::AlreadyApprovedBySigner);
+        }
+
+        milestone.approvals.push_back(approver.clone());
+        env.storage().persistent().set(&mkey, &milestone);
+        bump_persistent(&env, &mkey);
+        bump_instance(&env);
+
+        env.events().publish(
+            (symbol_short!("ms_appr"), agreement_id, milestone_id),
+            (approver, milestone.approvals.len()),
+        );
+        Ok(milestone)
+    }
+
+    pub fn dispute_milestone(
+        env: Env,
+        agreement_id: u64,
+        milestone_id: u64,
+        actor: Address,
+    ) -> Result<Milestone, EscrowError> {
+        require_not_paused(&env)?;
+        actor.require_auth();
+
+        let mkey = DataKey::Milestone(agreement_id, milestone_id);
+        let mut milestone: Milestone = env
+            .storage()
+            .persistent()
+            .get(&mkey)
+            .ok_or(EscrowError::MilestoneNotFound)?;
+        if milestone.released {
+            return Err(EscrowError::MilestoneAlreadyReleased);
+        }
+
+        milestone.disputed = true;
+        env.storage().persistent().set(&mkey, &milestone);
+        bump_persistent(&env, &mkey);
+        bump_instance(&env);
+
+        env.events().publish(
+            (symbol_short!("ms_disp"), agreement_id, milestone_id),
+            actor,
+        );
+        Ok(milestone)
+    }
+
+    pub fn resolve_milestone_dispute(
+        env: Env,
+        agreement_id: u64,
+        milestone_id: u64,
+        clear_dispute: bool,
+    ) -> Result<Milestone, EscrowError> {
+        require_admin(&env)?;
+        let mkey = DataKey::Milestone(agreement_id, milestone_id);
+        let mut milestone: Milestone = env
+            .storage()
+            .persistent()
+            .get(&mkey)
+            .ok_or(EscrowError::MilestoneNotFound)?;
+        if !milestone.disputed {
+            return Err(EscrowError::MilestoneNotDisputed);
+        }
+
+        milestone.disputed = !clear_dispute;
+        env.storage().persistent().set(&mkey, &milestone);
+        bump_persistent(&env, &mkey);
+        bump_instance(&env);
+
+        env.events().publish(
+            (symbol_short!("ms_res"), agreement_id, milestone_id),
+            clear_dispute,
+        );
+        Ok(milestone)
+    }
+
+    /// Releases milestone funds after enforcing multi-party approvals, optional cross-contract
+    /// independent verification, and optional graduated Results-Based Financing (RBF) payout math.
+    pub fn release_milestone(
+        env: Env,
+        agreement_id: u64,
+        milestone_id: u64,
+    ) -> Result<i128, EscrowError> {
+        require_not_paused(&env)?;
+
+        let akey = DataKey::Agreement(agreement_id);
+        let mut agreement: FundingAgreement = env
+            .storage()
+            .persistent()
+            .get(&akey)
+            .ok_or(EscrowError::AgreementNotFound)?;
+        if agreement.cancelled {
+            return Err(EscrowError::AgreementCancelled);
+        }
+
+        let mkey = DataKey::Milestone(agreement_id, milestone_id);
+        let mut milestone: Milestone = env
+            .storage()
+            .persistent()
+            .get(&mkey)
+            .ok_or(EscrowError::MilestoneNotFound)?;
+
+        if milestone.released {
+            return Err(EscrowError::MilestoneAlreadyReleased);
+        }
+        if milestone.disputed {
+            return Err(EscrowError::MilestoneDisputed);
+        }
+        if milestone.deadline_ledger > 0 && env.ledger().sequence() > milestone.deadline_ledger {
+            return Err(EscrowError::MilestoneDeadlineExpired);
+        }
+        if milestone.approvals.len() < agreement.approval_threshold {
+            return Err(EscrowError::InsufficientApprovals);
+        }
+
+        let mut payout_amount = milestone.amount;
+
+        // Cross-contract independent verification & Results-Based Financing (RBF) enforcement
+        if let Some(case_id) = milestone.verification_case_id {
+            let ver_addr: Address = env
+                .storage()
+                .instance()
+                .get(&DataKey::VerificationContract)
+                .ok_or(EscrowError::NotInitialized)?;
+            let ver_client = VerificationRegistryClient::new(&env, &ver_addr);
+            let ver_rec = ver_client.get_verification(&case_id);
+
+            if ver_rec.disputed || ver_rec.decision != ExternalVerificationDecision::Approved {
+                return Err(EscrowError::VerificationNotApproved);
+            }
+
+            if milestone.is_rbf {
+                let reduction_bps = ver_rec
+                    .baseline_loss_bps
+                    .saturating_sub(ver_rec.achieved_loss_bps);
+                if reduction_bps < agreement.rbf_min_reduction_bps {
+                    return Err(EscrowError::RbfThresholdNotMet);
+                }
+                if reduction_bps < agreement.rbf_full_reduction_bps {
+                    // Graduated partial payout proportional to verified loss reduction
+                    payout_amount = milestone
+                        .amount
+                        .checked_mul(reduction_bps as i128)
+                        .ok_or(EscrowError::Overflow)?
+                        / (agreement.rbf_full_reduction_bps as i128);
+                    if payout_amount <= 0 {
+                        return Err(EscrowError::RbfThresholdNotMet);
+                    }
+                }
+            }
+        } else if milestone.is_rbf {
+            return Err(EscrowError::MissingVerificationCase);
+        }
+
+        let available = agreement
+            .funded_amount
+            .checked_sub(agreement.released_amount)
+            .and_then(|v| v.checked_sub(agreement.refunded_amount))
+            .ok_or(EscrowError::Overflow)?;
+        if payout_amount > available {
+            return Err(EscrowError::InsufficientEscrowBalance);
+        }
+
+        // State mutation before external token transfer (checks-effects-interactions)
+        milestone.released = true;
+        milestone.released_amount = payout_amount;
+        agreement.released_amount = agreement
+            .released_amount
+            .checked_add(payout_amount)
+            .ok_or(EscrowError::Overflow)?;
+
+        env.storage().persistent().set(&mkey, &milestone);
+        bump_persistent(&env, &mkey);
+        env.storage().persistent().set(&akey, &agreement);
+        bump_persistent(&env, &akey);
+        bump_instance(&env);
+
+        let token_client = token::Client::new(&env, &agreement.token);
+        token_client.transfer(
+            &env.current_contract_address(),
+            &milestone.recipient,
+            &payout_amount,
+        );
+
+        env.events().publish(
+            (symbol_short!("ms_rel"), agreement_id, milestone_id),
+            (milestone.recipient, payout_amount, milestone.is_rbf),
+        );
+
+        Ok(payout_amount)
+    }
+
+    /// Executes an authorized batch payout to multiple farmers, cooperatives, suppliers, or verifiers.
 }
