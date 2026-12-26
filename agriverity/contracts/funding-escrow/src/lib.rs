@@ -836,3 +836,368 @@ impl FundingEscrow {
     }
 }
 
+#[cfg(test)]
+mod test {
+    use super::*;
+    use agriverity_evidence_verification::{
+        EvidenceVerificationRegistry, EvidenceVerificationRegistryClient, VerificationDecision,
+    };
+    use soroban_sdk::testutils::{Address as _, Ledger};
+    use soroban_sdk::token::StellarAssetClient;
+
+    struct Harness<'a> {
+        env: Env,
+        escrow: FundingEscrowClient<'a>,
+        verifier_reg: EvidenceVerificationRegistryClient<'a>,
+        token_addr: Address,
+        token: token::Client<'a>,
+        _token_admin: StellarAssetClient<'a>,
+        _admin: Address,
+        funder: Address,
+        implementer: Address,
+        verifier: Address,
+        coop_member: Address,
+    }
+
+    fn setup() -> Harness<'static> {
+        let env = Env::default();
+        env.mock_all_auths();
+
+        let admin = Address::generate(&env);
+        let funder = Address::generate(&env);
+        let implementer = Address::generate(&env);
+        let verifier = Address::generate(&env);
+        let coop_member = Address::generate(&env);
+        let token_issuer = Address::generate(&env);
+
+        let sac = env.register_stellar_asset_contract_v2(token_issuer);
+        let token_addr = sac.address();
+        let token = token::Client::new(&env, &token_addr);
+        let token_admin = StellarAssetClient::new(&env, &token_addr);
+        token_admin.mint(&funder, &10_000_000);
+        token_admin.mint(&coop_member, &5_000_000);
+
+        let ver_id = env.register(EvidenceVerificationRegistry, ());
+        let verifier_reg = EvidenceVerificationRegistryClient::new(&env, &ver_id);
+        verifier_reg.initialize(&admin);
+        verifier_reg.authorize_verifier(&verifier, &symbol_short!("ISO17020"));
+
+        let escrow_id = env.register(FundingEscrow, ());
+        let escrow = FundingEscrowClient::new(&env, &escrow_id);
+        escrow.initialize(&admin, &ver_id);
+
+        Harness {
+            env,
+            escrow,
+            verifier_reg,
+            token_addr,
+            token,
+            _token_admin: token_admin,
+            _admin: admin,
+            funder,
+            implementer,
+            verifier,
+            coop_member,
+        }
+    }
+
+    #[test]
+    fn end_to_end_graduated_rbf_and_multi_party_escrow() {
+        let h = setup();
+
+        // Create agreement requiring 2-of-2 approvals, RBF min 400 bps (4%), full 1000 bps (10%)
+        h.escrow.create_agreement(&CreateAgreementParams {
+            agreement_id: 1,
+            project_id: 101,
+            funder: h.funder.clone(),
+            implementer: h.implementer.clone(),
+            token: h.token_addr.clone(),
+            total_budget: 2_000_000,
+            approval_threshold: 2,
+            deadline_ledger: 50_000,
+            rbf_enabled: true,
+            rbf_min_reduction_bps: 400,
+            rbf_full_reduction_bps: 1000,
+        });
+        h.escrow.add_approver(&1, &h.verifier);
+
+        // Cooperative pooled funding: funder contributes 1.5M, coop_member contributes 0.5M
+        h.escrow.fund_agreement(&1, &h.funder, &1_500_000);
+        h.escrow.fund_agreement(&1, &h.coop_member, &500_000);
+        assert_eq!(h.escrow.get_contribution(&1, &h.funder), 1_500_000);
+        assert_eq!(h.escrow.get_contribution(&1, &h.coop_member), 500_000);
+
+        // Commit evidence and record independent verification achieving 600 bps (6%) loss reduction
+        // (baseline 18% = 1800 bps -> achieved 12% = 1200 bps => 600 bps / 1000 bps = 60% graduated RBF payout!)
+        let digest = BytesN::from_array(&h.env, &[11u8; 32]);
+        h.verifier_reg.commit_evidence(
+            &1,
+            &101,
+            &symbol_short!("eval"),
+            &1,
+            &digest,
+            &1,
+            &h.implementer,
+        );
+        h.verifier_reg.record_verification(
+            &1,
+            &101,
+            &1,
+            &h.verifier,
+            &VerificationDecision::Approved,
+            &1800,
+            &1200,
+            &digest,
+        );
+
+        h.escrow.add_milestone(
+            &1,
+            &1,
+            &h.implementer,
+            &1_000_000,
+            &40_000,
+            &Some(1),
+            &true,
+        );
+
+        // Single approval is insufficient
+        h.escrow.approve_milestone(&1, &1, &h.funder);
+        assert_eq!(
+            h.escrow.try_release_milestone(&1, &1),
+            Err(Ok(EscrowError::InsufficientApprovals))
+        );
+
+        // Duplicate vote by same approver blocked
+        assert_eq!(
+            h.escrow.try_approve_milestone(&1, &1, &h.funder),
+            Err(Ok(EscrowError::AlreadyApprovedBySigner))
+        );
+
+        // Second approver approves -> graduated 60% payout = 600,000 released!
+        h.escrow.approve_milestone(&1, &1, &h.verifier);
+        let paid = h.escrow.release_milestone(&1, &1);
+        assert_eq!(paid, 600_000);
+        assert_eq!(h.token.balance(&h.implementer), 600_000);
+
+        // Double release blocked
+        assert_eq!(
+            h.escrow.try_release_milestone(&1, &1),
+            Err(Ok(EscrowError::MilestoneAlreadyReleased))
+        );
+
+        // After deadline, both pooled contributors receive proportional refund of remaining 1,400,000!
+        h.env.ledger().with_mut(|li| li.sequence_number = 60_000);
+        let ref_funder = h.escrow.refund_contributor(&1, &h.funder);
+        let ref_coop = h.escrow.refund_contributor(&1, &h.coop_member);
+        assert_eq!(ref_funder, 1_050_000); // 75% of 1,400,000
+        assert_eq!(ref_coop, 350_000); // 25% of 1,400,000
+        assert_eq!(
+            h.escrow.try_refund_contributor(&1, &h.funder),
+            Err(Ok(EscrowError::AlreadyRefunded))
+        );
+    }
+
+    #[test]
+    fn rejected_or_disputed_verification_blocks_payout() {
+        let h = setup();
+        h.escrow.create_agreement(&CreateAgreementParams {
+            agreement_id: 2,
+            project_id: 102,
+            funder: h.funder.clone(),
+            implementer: h.implementer.clone(),
+            token: h.token_addr.clone(),
+            total_budget: 1_000_000,
+            approval_threshold: 1,
+            deadline_ledger: 50_000,
+            rbf_enabled: true,
+            rbf_min_reduction_bps: 400,
+            rbf_full_reduction_bps: 1000,
+        });
+        h.escrow.fund_agreement(&2, &h.funder, &1_000_000);
+
+        let digest = BytesN::from_array(&h.env, &[22u8; 32]);
+        h.verifier_reg.commit_evidence(
+            &2,
+            &102,
+            &symbol_short!("eval"),
+            &2,
+            &digest,
+            &1,
+            &h.implementer,
+        );
+        h.verifier_reg.record_verification(
+            &2,
+            &102,
+            &2,
+            &h.verifier,
+            &VerificationDecision::Rejected,
+            &1800,
+            &1700,
+            &digest,
+        );
+
+        h.escrow.add_milestone(
+            &2,
+            &1,
+            &h.implementer,
+            &500_000,
+            &40_000,
+            &Some(2),
+            &true,
+        );
+        h.escrow.approve_milestone(&2, &1, &h.funder);
+
+        assert_eq!(
+            h.escrow.try_release_milestone(&2, &1),
+            Err(Ok(EscrowError::VerificationNotApproved))
+        );
+    }
+
+    #[test]
+    fn batch_payout_disburses_atomically() {
+        let h = setup();
+        let farmer1 = Address::generate(&env_from(&h));
+        let farmer2 = Address::generate(&env_from(&h));
+
+        h.escrow.create_agreement(&CreateAgreementParams {
+            agreement_id: 3,
+            project_id: 103,
+            funder: h.funder.clone(),
+            implementer: h.implementer.clone(),
+            token: h.token_addr.clone(),
+            total_budget: 1_000_000,
+            approval_threshold: 1,
+            deadline_ledger: 50_000,
+            rbf_enabled: false,
+            rbf_min_reduction_bps: 0,
+            rbf_full_reduction_bps: 0,
+        });
+        h.escrow.fund_agreement(&3, &h.funder, &1_000_000);
+
+        let mut recipients = Vec::new(&h.env);
+        recipients.push_back(farmer1.clone());
+        recipients.push_back(farmer2.clone());
+        let mut amounts = Vec::new(&h.env);
+        amounts.push_back(250_000);
+        amounts.push_back(150_000);
+
+        let ref_hash = BytesN::from_array(&h.env, &[77u8; 32]);
+        let paid = h.escrow.execute_batch_payout(&3, &recipients, &amounts, &ref_hash);
+        assert_eq!(paid, 400_000);
+        assert_eq!(h.token.balance(&farmer1), 250_000);
+        assert_eq!(h.token.balance(&farmer2), 150_000);
+
+        // Over-spending remaining balance fails
+        let mut too_much = Vec::new(&h.env);
+        too_much.push_back(700_000);
+        let mut single = Vec::new(&h.env);
+        single.push_back(farmer1);
+        assert_eq!(
+            h.escrow.try_execute_batch_payout(&3, &single, &too_much, &ref_hash),
+            Err(Ok(EscrowError::InsufficientEscrowBalance))
+        );
+    }
+
+    fn env_from(h: &Harness) -> Env {
+        h.env.clone()
+    }
+
+    #[test]
+    fn rbf_below_min_blocked_and_dispute_expiry_pause_guards() {
+        let h = setup();
+        h.escrow.create_agreement(&CreateAgreementParams {
+            agreement_id: 4,
+            project_id: 104,
+            funder: h.funder.clone(),
+            implementer: h.implementer.clone(),
+            token: h.token_addr.clone(),
+            total_budget: 2_000_000,
+            approval_threshold: 1,
+            deadline_ledger: 50_000,
+            rbf_enabled: true,
+            rbf_min_reduction_bps: 400,
+            rbf_full_reduction_bps: 1000,
+        });
+        h.escrow.fund_agreement(&4, &h.funder, &2_000_000);
+
+        // Verification with only 200 bps reduction (< 400 bps min) -> RBF payout MUST fail!
+        let digest = BytesN::from_array(&h.env, &[33u8; 32]);
+        h.verifier_reg.commit_evidence(
+            &4,
+            &104,
+            &symbol_short!("eval"),
+            &4,
+            &digest,
+            &1,
+            &h.implementer,
+        );
+        h.verifier_reg.record_verification(
+            &4,
+            &104,
+            &4,
+            &h.verifier,
+            &VerificationDecision::Approved,
+            &1800,
+            &1600,
+            &digest,
+        );
+        h.escrow.add_milestone(
+            &4,
+            &1,
+            &h.implementer,
+            &500_000,
+            &40_000,
+            &Some(4),
+            &true,
+        );
+        h.escrow.approve_milestone(&4, &1, &h.funder);
+        assert_eq!(
+            h.escrow.try_release_milestone(&4, &1),
+            Err(Ok(EscrowError::RbfThresholdNotMet))
+        );
+
+        // Verification with 1200 bps reduction (>= 1000 full) -> full 100% payout after dispute cleared!
+        h.verifier_reg.record_verification(
+            &5,
+            &104,
+            &4,
+            &h.verifier,
+            &VerificationDecision::Approved,
+            &1800,
+            &600,
+            &digest,
+        );
+        h.escrow.add_milestone(
+            &4,
+            &2,
+            &h.implementer,
+            &500_000,
+            &40_000,
+            &Some(5),
+            &true,
+        );
+        h.escrow.approve_milestone(&4, &2, &h.funder);
+
+        // Disputing milestone freezes release
+        h.escrow.dispute_milestone(&4, &2, &h.funder);
+        assert_eq!(
+            h.escrow.try_release_milestone(&4, &2),
+            Err(Ok(EscrowError::MilestoneDisputed))
+        );
+        // Admin resolves dispute -> full 500,000 released!
+        h.escrow.resolve_milestone_dispute(&4, &2, &true);
+        assert_eq!(h.escrow.release_milestone(&4, &2), 500_000);
+
+        // Emergency pause blocks new milestones
+        h.escrow.set_paused(&true);
+        assert_eq!(
+            h.escrow.try_add_milestone(&4, &3, &h.implementer, &100_000, &40_000, &None, &false),
+            Err(Ok(EscrowError::ContractPaused))
+        );
+        h.escrow.set_paused(&false);
+
+        // Cancel agreement allows immediate refund before deadline_ledger
+        h.escrow.cancel_agreement(&4);
+        assert_eq!(h.escrow.refund_contributor(&4, &h.funder), 1_500_000);
+    }
+}
