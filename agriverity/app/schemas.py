@@ -272,3 +272,353 @@ class MilestoneResolveDisputeIn(BaseModel):
     resolution_notes: str = Field(min_length=4)
 
 
+# ── Traceability & GS1 EPCIS 2.0 ──────────────────────────────────────────────
+
+class LotIn(BaseModel):
+    code: str = Field(min_length=2)
+    commodity: str = Field(min_length=1)
+    variety: str = ""
+    quantity: float = Field(gt=0)
+    unit: str = "kg"
+    origin: str = ""
+    current_location: str = ""
+    owner: str = ""
+    quality_grade: str = "A"
+    project_id: Optional[int] = None
+
+
+class EventIn(BaseModel):
+    event_type: str = Field(min_length=2)
+    occurred_at: str = ""
+    location: str = ""
+    quantity: Optional[float] = Field(default=None, ge=0)
+    unit: str = ""
+    actor: str = ""
+    notes: str = ""
+    evidence_ids: list[int] = []
+    sensor_snapshot: dict[str, Any] = {}
+
+
+class EpcisImportIn(BaseModel):
+    epcis_document: dict[str, Any]
+
+
+# ── Sensors & Observations (OGC SensorThings API 2.0) ────────────────────────
+
+class SensorDeviceIn(BaseModel):
+    device_uid: str = Field(min_length=2)
+    name: str = Field(min_length=2)
+    device_type: Literal["manual", "iot_sensor", "laboratory_instrument"] = "iot_sensor"
+    observed_property: str
+    unit: str
+    location: str = ""
+    project_id: Optional[int] = None
+    lot_id: Optional[int] = None
+    calibration_ref: str = ""
+    calibrated_at: str = ""
+    min_valid_value: Optional[float] = None
+    max_valid_value: Optional[float] = None
+
+
+class ObservationIn(BaseModel):
+    subject: str = Field(min_length=1)
+    property: str = Field(min_length=1)
+    value: float
+    unit: str = Field(min_length=1)
+    method: str = "manual"
+    instrument: str = ""
+    observed_at: str = ""
+    location: str = ""
+    observer: str = ""
+    device_id: Optional[int] = None
+    lot_id: Optional[int] = None
+    project_id: Optional[int] = None
+    uncertainty: Optional[float] = Field(default=None, ge=0)
+    calibration_ref: str = ""
+    quality_status: str = "unreviewed"
+    client_uuid: Optional[str] = None
+
+
+class SensorThingsObservationIn(BaseModel):
+    device_uid: str
+    phenomenonTime: str = ""
+    result: float
+    resultQuality: str = "unreviewed"
+    parameters: dict[str, Any] = {}
+
+
+class ObservationReviewIn(BaseModel):
+    quality_status: Literal["valid", "flagged_anomaly", "rejected", "unreviewed"]
+    notes: str = ""
+
+
+# ── Impact Evaluation & Economics ─────────────────────────────────────────────
+
+EvalDesign = Literal[
+    "before_after_descriptive",
+    "matched_comparison",
+    "difference_in_differences",
+    "randomised_evaluation",
+    "repeated_measures",
+]
+
+
+class EvaluationIn(BaseModel):
+    project_id: int
+    indicator: str = Field(min_length=2)
+    baseline_value: float
+    followup_value: float
+    control_baseline_value: Optional[float] = None
+    control_followup_value: Optional[float] = None
+    unit: str = "%"
+    design: EvalDesign = "before_after_descriptive"
+    sample_size: Optional[int] = Field(default=None, ge=1)
+    comparison_group: Optional[str] = None
+    uncertainty_pct: Optional[float] = Field(default=None, ge=0, le=100)
+    additional_saleable_qty_kg: float = Field(default=0.0, ge=0)
+    realized_price_per_kg: float = Field(default=0.0, ge=0)
+    intervention_capex: float = Field(default=0.0, ge=0)
+    annual_opex: float = Field(default=0.0, ge=0)
+    environmental_co2e_saved_kg: float = Field(default=0.0, ge=0)
+    environmental_water_saved_l: float = Field(default=0.0, ge=0)
+    confounding_factors: str = ""
+    notes: str = ""
+
+
+# ── Independent Verification, Disputes & Appeals ──────────────────────────────
+
+class VerificationIn(BaseModel):
+    project_id: Optional[int] = None
+    subject_type: str = Field(min_length=2)
+    subject_id: int
+    commitment_id: Optional[int] = None
+    requested_by: str = ""
+    requested_by_org: str = ""
+    reviewer: str = ""
+    reviewer_org: str = ""
+    standard: str = "AgriVerity-Assurance-V1"
+    evidence_ids: list[int] = []
+    checklist: list[dict[str, Any]] = []
+    baseline_loss_bps: int = Field(default=0, ge=0, le=10000)
+    achieved_loss_bps: int = Field(default=0, ge=0, le=10000)
+    notes: str = ""
+
+
+class DecisionIn(BaseModel):
+    decision: Literal["approved", "rejected", "needs_more_evidence", "disputed"]
+    reviewer: str = Field(min_length=2)
+    reviewer_org: str = ""
+    rationale: str = Field(min_length=4)
+
+
+class DisputeIn(BaseModel):
+    challenger: str = Field(min_length=2)
+    reason: str = Field(min_length=5)
+
+
+class DisputeResolutionIn(BaseModel):
+    final_decision: Literal["approved", "rejected", "needs_more_evidence"]
+    resolver: str = Field(min_length=2)
+    resolution_notes: str = Field(min_length=5)
+
+
+# ── Finance, Escrow, Cooperative Pools, Batch Payouts, Conditional Finance ───
+
+class FundingAgreementIn(BaseModel):
+    project_id: int
+    title: str = Field(min_length=2)
+    funder_name: str = ""
+    funder_stellar_address: str = ""
+    implementer_name: str = ""
+    implementer_stellar_address: str = ""
+    asset_code: str = "USDC"
+    asset_issuer_or_sac: str = ""
+    total_budget: float = Field(gt=0)
+    approval_threshold: int = Field(default=1, ge=1)
+    deadline_ledger: int = Field(default=0, ge=0)
+    rbf_enabled: bool = False
+    rbf_min_reduction_bps: int = Field(default=0, ge=0, le=10000)
+    rbf_full_reduction_bps: int = Field(default=0, ge=0, le=10000)
+    is_cooperative_pool: bool = False
+
+
+class AgreementFundIn(BaseModel):
+    contributor_name: str = Field(min_length=2)
+    contributor_stellar_address: str = ""
+    amount: float = Field(gt=0)
+    external_reference: str = ""
+    stellar_tx_hash: str = ""
+
+
+class FundingIn(BaseModel):
+    project_id: int
+    agreement_id: Optional[int] = None
+    milestone_id: Optional[int] = None
+    transaction_type: Literal[
+        "commitment",
+        "receipt",
+        "deposit",
+        "escrow_lock",
+        "disbursement",
+        "rbf_payout",
+        "supplier_payout",
+        "farmer_payout",
+        "verifier_fee",
+        "refund",
+        "fee",
+        "adjustment",
+    ]
+    amount: float = Field(gt=0)
+    currency: str = "USD"
+    settlement_asset: str = "USDC"
+    fx_rate: float = Field(default=1.0, gt=0)
+    fx_quote_ref: str = ""
+    provider_fee: float = Field(default=0.0, ge=0)
+    network_fee: float = Field(default=0.0, ge=0)
+    payer: str = ""
+    payee: str = ""
+    payee_stellar_address: str = ""
+    provider: str = "stellar_soroban"
+    anchor_domain: str = ""
+    external_reference: str = ""
+    stellar_tx_hash: str = ""
+    status: str = "recorded"
+    notes: str = ""
+
+
+class BatchPayoutItem(BaseModel):
+    recipient_name: str = Field(min_length=2)
+    recipient_role: str = "farmer"
+    stellar_address: str = ""
+    amount: float = Field(gt=0)
+
+
+class BatchPayoutIn(BaseModel):
+    agreement_id: int
+    currency: str = "USD"
+    settlement_asset: str = "USDC"
+    notes: str = ""
+    items: list[BatchPayoutItem] = Field(min_length=1)
+
+
+class ReversalIn(BaseModel):
+    reason: str = Field(min_length=4)
+
+
+class WarehouseReceiptIn(BaseModel):
+    lot_id: int
+    receipt_number: str = Field(min_length=2)
+    custodian_name: str = Field(min_length=2)
+    custodian_licence: str = ""
+    stored_quantity: float = Field(gt=0)
+    unit: str = "kg"
+    quality_grade: str = "A"
+    lien_holder: str = ""
+    insured: bool = False
+    legal_enforceability_verified: bool = False
+
+
+class InsuranceClaimIn(BaseModel):
+    project_id: Optional[int] = None
+    policy_reference: str = Field(min_length=2)
+    insurer_name: str = Field(min_length=2)
+    event_description: str = Field(min_length=5)
+    claimed_loss_amount: float = Field(gt=0)
+    currency: str = "USD"
+    evidence_ids: list[int] = []
+
+
+class InsuranceClaimDecisionIn(BaseModel):
+    assessor_status: Literal["approved_by_insurer", "rejected_by_insurer", "needs_inspection"]
+    approved_payout_amount: float = Field(default=0.0, ge=0)
+    notes: str = ""
+
+
+# ── Offline Sync & Conflict Resolution ────────────────────────────────────────
+
+class OfflineSyncOperation(BaseModel):
+    client_uuid: str = Field(min_length=4)
+    entity_type: Literal["loss_assessment", "observation", "lot_event"]
+    client_timestamp: str = ""
+    payload: dict[str, Any]
+
+
+class OfflineSyncBatchIn(BaseModel):
+    device_id: str = "pwa-client"
+    operations: list[OfflineSyncOperation] = Field(min_length=1)
+
+
+class ConflictResolveIn(BaseModel):
+    resolution: Literal["kept_existing", "accepted_incoming", "merged_both"]
+    notes: str = ""
+
+
+# ── AI Research & Decision Assistant ──────────────────────────────────────────
+
+class AiQueryIn(BaseModel):
+    question: str = Field(min_length=3)
+    commodity: str = ""
+    stage: str = ""
+    country: str = ""
+
+
+# ── Stellar / Soroban Operations ──────────────────────────────────────────────
+
+class StellarWalletIn(BaseModel):
+    label: str = Field(min_length=2)
+    account_type: Literal[
+        "beneficiary",
+        "cooperative_treasury",
+        "implementer",
+        "funder",
+        "verifier",
+        "operational",
+        "contract_account",
+    ]
+    public_key: str = Field(min_length=56, max_length=56)
+    network: str = "testnet"
+    multisig_threshold: int = Field(default=1, ge=1)
+    signers: list[str] = []
+    sponsored: bool = False
+
+
+class CommitmentCreateIn(BaseModel):
+    subject_type: Literal["evidence", "project", "evaluation", "verification", "lot", "funding_agreement"]
+    subject_id: int
+    submit_to_chain: bool = False
+
+
+class AnchorQuoteIn(BaseModel):
+    domain: str
+    sell_asset: str = "USDC"
+    buy_asset: str = "KES"
+    amount: float = Field(gt=0)
+
+
+class EvidenceBulkImportIn(BaseModel):
+    records: list[dict[str, Any]] = Field(min_length=1)
+    require_licence: bool = True
+
+
+class ProjectPolicyUpdateIn(BaseModel):
+    budget: Optional[float] = Field(default=None, ge=0)
+    target_loss_pct: Optional[float] = Field(default=None, ge=0, le=100)
+    notes: str = ""
+
+
+class IssueResolveIn(BaseModel):
+    resolution: str = Field(min_length=3)
+
+
+class ChecklistUpdateIn(BaseModel):
+    checklist: list[dict[str, Any]]
+
+
+class AgreementCancelIn(BaseModel):
+    reason: str = Field(min_length=4)
+
+
+class WebhookIn(BaseModel):
+    name: str = Field(min_length=2)
+    target_url: str = Field(min_length=8)
+    event_types: list[str] = ["*"]
