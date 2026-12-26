@@ -388,3 +388,129 @@ impl ProjectRegistry {
     }
 }
 
+#[cfg(test)]
+mod test {
+    use super::*;
+    use soroban_sdk::testutils::Address as _;
+
+    fn setup() -> (Env, ProjectRegistryClient<'static>, Address) {
+        let env = Env::default();
+        env.mock_all_auths();
+        let contract_id = env.register(ProjectRegistry, ());
+        let client = ProjectRegistryClient::new(&env, &contract_id);
+        let admin = Address::generate(&env);
+        client.initialize(&admin);
+        (env, client, admin)
+    }
+
+    #[test]
+    fn register_update_and_approvers_lifecycle() {
+        let (env, client, _) = setup();
+        let owner = Address::generate(&env);
+        let funder = Address::generate(&env);
+        let verifier = Address::generate(&env);
+        let policy_hash = BytesN::from_array(&env, &[7u8; 32]);
+
+        let rec = client.register_project(&RegisterProjectParams {
+            project_id: 1,
+            owner: owner.clone(),
+            funder: funder.clone(),
+            verifier: verifier.clone(),
+            commodity_code: symbol_short!("MAIZE"),
+            country_code: symbol_short!("KEN"),
+            policy_version: 1,
+            policy_hash,
+            baseline_loss_bps: 1850,
+            target_loss_bps: 750,
+            budget_stroops: 50_000_0000000,
+        });
+        assert_eq!(rec.project_id, 1);
+        assert_eq!(rec.status, ProjectStatus::Planning);
+        assert_eq!(client.project_count(), 1);
+        assert!(client.is_approver(&1, &funder));
+        assert!(client.is_approver(&1, &verifier));
+
+        let active = client.update_status(&1, &ProjectStatus::Active);
+        assert_eq!(active.status, ProjectStatus::Active);
+
+        let new_hash = BytesN::from_array(&env, &[9u8; 32]);
+        let updated = client.update_policy(&1, &2, &new_hash);
+        assert_eq!(updated.policy_version, 2);
+        assert_eq!(updated.policy_hash, new_hash);
+
+        let extra_approver = Address::generate(&env);
+        client.add_approver(&1, &extra_approver);
+        assert!(client.is_approver(&1, &extra_approver));
+        client.remove_approver(&1, &extra_approver);
+        assert!(!client.is_approver(&1, &extra_approver));
+    }
+
+    #[test]
+    fn rejects_invalid_loss_bps_and_terminal_reopen() {
+        let (env, client, _) = setup();
+        let owner = Address::generate(&env);
+        let funder = Address::generate(&env);
+        let verifier = Address::generate(&env);
+        let policy_hash = BytesN::from_array(&env, &[1u8; 32]);
+
+        // target > baseline should fail
+        let bad = client.try_register_project(&RegisterProjectParams {
+            project_id: 1,
+            owner: owner.clone(),
+            funder: funder.clone(),
+            verifier: verifier.clone(),
+            commodity_code: symbol_short!("POTATO"),
+            country_code: symbol_short!("KEN"),
+            policy_version: 1,
+            policy_hash: policy_hash.clone(),
+            baseline_loss_bps: 1000,
+            target_loss_bps: 1500,
+            budget_stroops: 1000,
+        });
+        assert_eq!(bad, Err(Ok(RegistryError::InvalidLossBps)));
+
+        client.register_project(&RegisterProjectParams {
+            project_id: 2,
+            owner,
+            funder,
+            verifier,
+            commodity_code: symbol_short!("POTATO"),
+            country_code: symbol_short!("KEN"),
+            policy_version: 1,
+            policy_hash,
+            baseline_loss_bps: 2000,
+            target_loss_bps: 900,
+            budget_stroops: 1000,
+        });
+        client.update_status(&2, &ProjectStatus::Completed);
+        let reopen = client.try_update_status(&2, &ProjectStatus::Active);
+        assert_eq!(reopen, Err(Ok(RegistryError::InvalidStatusTransition)));
+    }
+
+    #[test]
+    fn pause_blocks_mutations() {
+        let (env, client, _) = setup();
+        client.set_paused(&true);
+        assert!(client.is_paused());
+
+        let owner = Address::generate(&env);
+        let funder = Address::generate(&env);
+        let verifier = Address::generate(&env);
+        let policy_hash = BytesN::from_array(&env, &[2u8; 32]);
+
+        let res = client.try_register_project(&RegisterProjectParams {
+            project_id: 99,
+            owner,
+            funder,
+            verifier,
+            commodity_code: symbol_short!("TOMATO"),
+            country_code: symbol_short!("GHA"),
+            policy_version: 1,
+            policy_hash,
+            baseline_loss_bps: 2500,
+            target_loss_bps: 1200,
+            budget_stroops: 500,
+        });
+        assert_eq!(res, Err(Ok(RegistryError::ContractPaused)));
+    }
+}
