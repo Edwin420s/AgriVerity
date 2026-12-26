@@ -457,6 +457,290 @@ CREATE TABLE IF NOT EXISTS verification_decisions (
 CREATE INDEX IF NOT EXISTS idx_ver_dec_case ON verification_decisions(case_id);
 
 -- 18. Stellar Funding Agreements, Escrow, RBF & Cooperative Pools
+CREATE TABLE IF NOT EXISTS funding_agreements (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    org_id INTEGER REFERENCES organisations(id),
+    project_id INTEGER NOT NULL REFERENCES projects(id),
+    title TEXT NOT NULL,
+    funder_name TEXT NOT NULL DEFAULT '',
+    funder_stellar_address TEXT NOT NULL DEFAULT '',
+    implementer_name TEXT NOT NULL DEFAULT '',
+    implementer_stellar_address TEXT NOT NULL DEFAULT '',
+    asset_code TEXT NOT NULL DEFAULT 'USDC',
+    asset_issuer_or_sac TEXT NOT NULL DEFAULT '',
+    total_budget REAL NOT NULL CHECK(total_budget > 0),
+    funded_amount REAL NOT NULL DEFAULT 0,
+    released_amount REAL NOT NULL DEFAULT 0,
+    refunded_amount REAL NOT NULL DEFAULT 0,
+    approval_threshold INTEGER NOT NULL DEFAULT 1,
+    deadline_ledger INTEGER NOT NULL DEFAULT 0,
+    rbf_enabled INTEGER NOT NULL DEFAULT 0,
+    rbf_min_reduction_bps INTEGER NOT NULL DEFAULT 0,
+    rbf_full_reduction_bps INTEGER NOT NULL DEFAULT 0,
+    is_cooperative_pool INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'draft',
+    stellar_agreement_id INTEGER,
+    stellar_contract_id TEXT NOT NULL DEFAULT '',
+    stellar_tx_hash TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS pool_contributions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    agreement_id INTEGER NOT NULL REFERENCES funding_agreements(id) ON DELETE CASCADE,
+    contributor_name TEXT NOT NULL,
+    contributor_stellar_address TEXT NOT NULL DEFAULT '',
+    amount REAL NOT NULL CHECK(amount > 0),
+    asset_code TEXT NOT NULL DEFAULT 'USDC',
+    refunded_amount REAL NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'confirmed',
+    stellar_tx_hash TEXT NOT NULL DEFAULT '',
+    contributed_at TEXT NOT NULL
+);
+
+-- 19. Funding Transactions & Double-Entry Accounting Ledger
+CREATE TABLE IF NOT EXISTS funding_transactions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    org_id INTEGER REFERENCES organisations(id),
+    project_id INTEGER NOT NULL REFERENCES projects(id),
+    agreement_id INTEGER REFERENCES funding_agreements(id),
+    milestone_id INTEGER REFERENCES project_milestones(id),
+    transaction_type TEXT NOT NULL,
+    amount REAL NOT NULL CHECK(amount > 0),
+    currency TEXT NOT NULL DEFAULT 'USD',
+    settlement_asset TEXT NOT NULL DEFAULT 'USDC',
+    fx_rate REAL NOT NULL DEFAULT 1.0,
+    fx_quote_ref TEXT NOT NULL DEFAULT '',
+    provider_fee REAL NOT NULL DEFAULT 0,
+    network_fee REAL NOT NULL DEFAULT 0,
+    net_settlement_amount REAL NOT NULL DEFAULT 0,
+    payer TEXT NOT NULL DEFAULT '',
+    payee TEXT NOT NULL DEFAULT '',
+    payee_stellar_address TEXT NOT NULL DEFAULT '',
+    provider TEXT NOT NULL DEFAULT 'stellar_soroban',
+    anchor_domain TEXT NOT NULL DEFAULT '',
+    external_reference TEXT NOT NULL DEFAULT '',
+    stellar_tx_hash TEXT NOT NULL DEFAULT '',
+    journal_id TEXT NOT NULL,
+    reversal_of_id INTEGER REFERENCES funding_transactions(id),
+    reconciliation_status TEXT NOT NULL DEFAULT 'unreconciled',
+    status TEXT NOT NULL DEFAULT 'recorded',
+    notes TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS ledger_entries (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    journal_id TEXT NOT NULL,
+    project_id INTEGER,
+    account_code TEXT NOT NULL,
+    direction TEXT NOT NULL CHECK(direction IN ('debit','credit')),
+    amount REAL NOT NULL CHECK(amount >= 0),
+    currency TEXT NOT NULL,
+    description TEXT NOT NULL,
+    reference TEXT,
+    stellar_tx_hash TEXT NOT NULL DEFAULT '',
+    reversal_of_journal_id TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_ledger_journal ON ledger_entries(journal_id);
+CREATE INDEX IF NOT EXISTS idx_ledger_project ON ledger_entries(project_id);
+
+-- 20. Cryptographic Evidence & Approval Chain Commitments
+CREATE TABLE IF NOT EXISTS chain_commitments (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    org_id INTEGER REFERENCES organisations(id),
+    project_id INTEGER,
+    subject_type TEXT NOT NULL,
+    subject_id INTEGER NOT NULL,
+    schema_version INTEGER NOT NULL DEFAULT 1,
+    algorithm TEXT NOT NULL DEFAULT 'sha256',
+    digest TEXT NOT NULL,
+    manifest_json TEXT NOT NULL,
+    chain_network TEXT NOT NULL DEFAULT 'testnet',
+    contract_id TEXT NOT NULL DEFAULT '',
+    on_chain_id INTEGER,
+    tx_hash TEXT NOT NULL DEFAULT '',
+    ledger_sequence INTEGER,
+    chain_status TEXT NOT NULL DEFAULT 'local_only',
+    error_detail TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_commitments_digest ON chain_commitments(digest);
+
+-- 21. Stellar Wallets, Asset Registry, Anchor Capabilities & Event Indexer
+CREATE TABLE IF NOT EXISTS stellar_wallets (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    org_id INTEGER REFERENCES organisations(id),
+    user_id INTEGER REFERENCES users(id),
+    label TEXT NOT NULL,
+    account_type TEXT NOT NULL,
+    public_key TEXT NOT NULL UNIQUE,
+    network TEXT NOT NULL DEFAULT 'testnet',
+    multisig_threshold INTEGER NOT NULL DEFAULT 1,
+    signers_json TEXT NOT NULL DEFAULT '[]',
+    sponsored INTEGER NOT NULL DEFAULT 0,
+    verified_on_chain INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS stellar_assets (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    network TEXT NOT NULL DEFAULT 'testnet',
+    asset_code TEXT NOT NULL,
+    asset_type TEXT NOT NULL,
+    issuer_or_sac TEXT NOT NULL,
+    decimals INTEGER NOT NULL DEFAULT 7,
+    trustline_required INTEGER NOT NULL DEFAULT 1,
+    compliance_status TEXT NOT NULL DEFAULT 'eligible_testnet',
+    risk_warning TEXT NOT NULL DEFAULT '',
+    active INTEGER NOT NULL DEFAULT 1,
+    UNIQUE(network, asset_code, issuer_or_sac)
+);
+
+CREATE TABLE IF NOT EXISTS anchor_capabilities (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    provider_name TEXT NOT NULL,
+    domain TEXT NOT NULL UNIQUE,
+    country TEXT NOT NULL,
+    supported_assets_json TEXT NOT NULL DEFAULT '[]',
+    supported_seps_json TEXT NOT NULL DEFAULT '[]',
+    directions_json TEXT NOT NULL DEFAULT '[]',
+    payment_rails_json TEXT NOT NULL DEFAULT '[]',
+    kyc_requirement TEXT NOT NULL DEFAULT 'SEP-12 required',
+    fee_schedule TEXT NOT NULL DEFAULT '',
+    operational_status TEXT NOT NULL DEFAULT 'sandbox_reference_only',
+    notes TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS indexed_chain_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    network TEXT NOT NULL DEFAULT 'testnet',
+    contract_id TEXT NOT NULL,
+    event_topic TEXT NOT NULL,
+    tx_hash TEXT NOT NULL,
+    ledger_sequence INTEGER NOT NULL,
+    payload_json TEXT NOT NULL,
+    reconciled INTEGER NOT NULL DEFAULT 0,
+    indexed_at TEXT NOT NULL,
+    UNIQUE(tx_hash, event_topic, ledger_sequence)
+);
+
+-- 22. Conditional Agricultural Finance: Warehouse Receipts & Insurance Claims
+CREATE TABLE IF NOT EXISTS warehouse_receipts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    org_id INTEGER REFERENCES organisations(id),
+    lot_id INTEGER NOT NULL REFERENCES agricultural_lots(id),
+    receipt_number TEXT NOT NULL UNIQUE,
+    custodian_name TEXT NOT NULL,
+    custodian_licence TEXT NOT NULL DEFAULT '',
+    stored_quantity REAL NOT NULL CHECK(stored_quantity > 0),
+    unit TEXT NOT NULL DEFAULT 'kg',
+    quality_grade TEXT NOT NULL DEFAULT 'A',
+    lien_holder TEXT NOT NULL DEFAULT '',
+    insured INTEGER NOT NULL DEFAULT 0,
+    legal_enforceability_status TEXT NOT NULL DEFAULT 'custody_verification_required',
+    tokenisation_enabled INTEGER NOT NULL DEFAULT 0,
+    commitment_digest TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS insurance_claims (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    org_id INTEGER REFERENCES organisations(id),
+    project_id INTEGER REFERENCES projects(id),
+    policy_reference TEXT NOT NULL,
+    insurer_name TEXT NOT NULL,
+    event_description TEXT NOT NULL,
+    claimed_loss_amount REAL NOT NULL CHECK(claimed_loss_amount > 0),
+    currency TEXT NOT NULL DEFAULT 'USD',
+    evidence_ids_json TEXT NOT NULL DEFAULT '[]',
+    assessor_status TEXT NOT NULL DEFAULT 'pending_insurer_review',
+    approved_payout_amount REAL NOT NULL DEFAULT 0,
+    stellar_tx_hash TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+-- 23. Offline Sync Conflicts, Reliable Outbox, Audit Log & Idempotency
+CREATE TABLE IF NOT EXISTS sync_conflicts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    client_uuid TEXT NOT NULL,
+    entity_type TEXT NOT NULL,
+    existing_record_id INTEGER,
+    existing_payload_json TEXT NOT NULL,
+    incoming_payload_json TEXT NOT NULL,
+    conflict_reason TEXT NOT NULL,
+    resolution_status TEXT NOT NULL DEFAULT 'open' CHECK(resolution_status IN (
+        'open','kept_existing','accepted_incoming','merged_both'
+    )),
+    resolved_by TEXT NOT NULL DEFAULT '',
+    resolution_notes TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    resolved_at TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS domain_events_outbox (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    event_type TEXT NOT NULL,
+    aggregate_type TEXT NOT NULL,
+    aggregate_id INTEGER,
+    payload_json TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    attempts INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    processed_at TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS audit_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    actor TEXT NOT NULL,
+    actor_role TEXT NOT NULL DEFAULT '',
+    org_id INTEGER,
+    action TEXT NOT NULL,
+    entity_type TEXT NOT NULL,
+    entity_id INTEGER,
+    detail TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_audit_entity ON audit_log(entity_type, entity_id);
+
+CREATE TABLE IF NOT EXISTS idempotency (
+    key TEXT PRIMARY KEY,
+    method TEXT NOT NULL DEFAULT 'POST',
+    path TEXT NOT NULL DEFAULT '',
+    status_code INTEGER NOT NULL DEFAULT 200,
+    response TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+-- 24. Webhook Subscriptions & Operational Backups
+CREATE TABLE IF NOT EXISTS webhooks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    org_id INTEGER REFERENCES organisations(id),
+    name TEXT NOT NULL,
+    target_url TEXT NOT NULL,
+    event_types_json TEXT NOT NULL DEFAULT '["*"]',
+    signing_secret TEXT NOT NULL,
+    active INTEGER NOT NULL DEFAULT 1,
+    delivery_count INTEGER NOT NULL DEFAULT 0,
+    last_delivery_at TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS db_backups (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    filename TEXT NOT NULL,
+    file_path TEXT NOT NULL,
+    size_bytes INTEGER NOT NULL,
+    sha256_digest TEXT NOT NULL,
+    integrity_check TEXT NOT NULL DEFAULT 'ok',
+    created_by TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
 """
 
 
