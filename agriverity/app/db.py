@@ -253,6 +253,210 @@ CREATE TABLE IF NOT EXISTS project_milestones (
 CREATE INDEX IF NOT EXISTS idx_milestones_project ON project_milestones(project_id);
 
 -- 11. Agricultural Lots (Traceability)
+CREATE TABLE IF NOT EXISTS agricultural_lots (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    org_id INTEGER REFERENCES organisations(id),
+    project_id INTEGER REFERENCES projects(id),
+    code TEXT NOT NULL UNIQUE,
+    commodity TEXT NOT NULL,
+    variety TEXT NOT NULL DEFAULT '',
+    quantity REAL NOT NULL CHECK(quantity > 0),
+    current_quantity REAL NOT NULL CHECK(current_quantity >= 0),
+    unit TEXT NOT NULL DEFAULT 'kg',
+    origin TEXT NOT NULL DEFAULT '',
+    current_location TEXT NOT NULL DEFAULT '',
+    owner TEXT NOT NULL DEFAULT '',
+    quality_grade TEXT NOT NULL DEFAULT 'A',
+    status TEXT NOT NULL DEFAULT 'active',
+    qr_payload TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+-- 12. Supply-Chain Events (GS1 EPCIS 2.0 Interoperable)
+CREATE TABLE IF NOT EXISTS supply_chain_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    lot_id INTEGER NOT NULL REFERENCES agricultural_lots(id) ON DELETE CASCADE,
+    event_type TEXT NOT NULL,
+    epcis_biz_step TEXT NOT NULL DEFAULT 'urn:epcglobal:cbv:bizstep:inspecting',
+    epcis_disposition TEXT NOT NULL DEFAULT 'urn:epcglobal:cbv:disp:in_progress',
+    occurred_at TEXT NOT NULL,
+    location TEXT NOT NULL DEFAULT '',
+    quantity REAL,
+    unit TEXT NOT NULL DEFAULT '',
+    actor TEXT NOT NULL DEFAULT '',
+    notes TEXT NOT NULL DEFAULT '',
+    evidence_ids_json TEXT NOT NULL DEFAULT '[]',
+    sensor_snapshot_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_events_lot ON supply_chain_events(lot_id);
+
+-- 13. Multi-Dimensional Loss Assessments
+CREATE TABLE IF NOT EXISTS loss_assessments (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    org_id INTEGER REFERENCES organisations(id),
+    project_id INTEGER REFERENCES projects(id),
+    lot_id INTEGER REFERENCES agricultural_lots(id),
+    commodity TEXT NOT NULL,
+    variety TEXT NOT NULL DEFAULT '',
+    stage TEXT NOT NULL,
+    country TEXT NOT NULL DEFAULT '',
+    region TEXT NOT NULL DEFAULT '',
+    initial_quantity REAL NOT NULL CHECK(initial_quantity > 0),
+    remaining_quantity REAL NOT NULL CHECK(remaining_quantity >= 0),
+    unit TEXT NOT NULL DEFAULT 'kg',
+    physical_loss_qty REAL NOT NULL,
+    physical_loss_pct REAL NOT NULL,
+    quality_grade_before TEXT NOT NULL DEFAULT '',
+    quality_grade_after TEXT NOT NULL DEFAULT '',
+    quality_deterioration_notes TEXT NOT NULL DEFAULT '',
+    estimated_value_loss REAL NOT NULL DEFAULT 0 CHECK(estimated_value_loss >= 0),
+    currency TEXT NOT NULL DEFAULT 'USD',
+    stage_duration_hours REAL,
+    food_safety_flags TEXT NOT NULL DEFAULT '',
+    environmental_notes TEXT NOT NULL DEFAULT '',
+    method TEXT NOT NULL DEFAULT 'direct_measurement',
+    provenance_class TEXT NOT NULL DEFAULT 'direct_measurement',
+    cause TEXT NOT NULL DEFAULT '',
+    destination_of_loss TEXT NOT NULL DEFAULT '',
+    uncertainty_pct REAL,
+    evidence_ids_json TEXT NOT NULL DEFAULT '[]',
+    client_uuid TEXT UNIQUE,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_loss_commodity_stage ON loss_assessments(commodity, stage);
+
+-- 14. Sensor Devices (OGC SensorThings API 2.0 Things/Datastreams)
+CREATE TABLE IF NOT EXISTS sensor_devices (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    org_id INTEGER REFERENCES organisations(id),
+    project_id INTEGER REFERENCES projects(id),
+    lot_id INTEGER REFERENCES agricultural_lots(id),
+    device_uid TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL,
+    device_type TEXT NOT NULL DEFAULT 'iot_sensor',
+    observed_property TEXT NOT NULL,
+    unit TEXT NOT NULL,
+    location TEXT NOT NULL DEFAULT '',
+    calibration_ref TEXT NOT NULL DEFAULT '',
+    calibrated_at TEXT NOT NULL DEFAULT '',
+    min_valid_value REAL,
+    max_valid_value REAL,
+    status TEXT NOT NULL DEFAULT 'active',
+    created_at TEXT NOT NULL
+);
+
+-- 15. Observations (Manual, Lab & Sensor)
+CREATE TABLE IF NOT EXISTS observations (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    org_id INTEGER REFERENCES organisations(id),
+    device_id INTEGER REFERENCES sensor_devices(id),
+    lot_id INTEGER REFERENCES agricultural_lots(id),
+    project_id INTEGER REFERENCES projects(id),
+    subject TEXT NOT NULL,
+    property TEXT NOT NULL,
+    value REAL NOT NULL,
+    unit TEXT NOT NULL,
+    normalized_value REAL,
+    normalized_unit TEXT NOT NULL DEFAULT '',
+    method TEXT NOT NULL DEFAULT 'manual',
+    instrument TEXT NOT NULL DEFAULT '',
+    observed_at TEXT NOT NULL,
+    location TEXT NOT NULL DEFAULT '',
+    observer TEXT NOT NULL DEFAULT '',
+    uncertainty REAL,
+    calibration_ref TEXT NOT NULL DEFAULT '',
+    quality_status TEXT NOT NULL DEFAULT 'unreviewed',
+    anomaly_reason TEXT NOT NULL DEFAULT '',
+    client_uuid TEXT UNIQUE,
+    sync_version INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_obs_project ON observations(project_id);
+
+-- 16. Impact Evaluations & Economic/Environmental Models
+CREATE TABLE IF NOT EXISTS evaluations (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    org_id INTEGER REFERENCES organisations(id),
+    project_id INTEGER NOT NULL REFERENCES projects(id),
+    indicator TEXT NOT NULL,
+    unit TEXT NOT NULL DEFAULT '%',
+    design TEXT NOT NULL DEFAULT 'before_after_descriptive',
+    baseline_value REAL NOT NULL,
+    followup_value REAL NOT NULL,
+    control_baseline_value REAL,
+    control_followup_value REAL,
+    absolute_change REAL NOT NULL,
+    relative_change_pct REAL,
+    did_effect REAL,
+    sample_size INTEGER,
+    comparison_group TEXT,
+    uncertainty_pct REAL,
+    ci_low REAL,
+    ci_high REAL,
+    additional_saleable_qty_kg REAL NOT NULL DEFAULT 0,
+    realized_price_per_kg REAL NOT NULL DEFAULT 0,
+    revenue_recovered REAL NOT NULL DEFAULT 0,
+    intervention_capex REAL NOT NULL DEFAULT 0,
+    annual_opex REAL NOT NULL DEFAULT 0,
+    net_economic_benefit REAL NOT NULL DEFAULT 0,
+    roi_pct REAL,
+    payback_months REAL,
+    sensitivity_json TEXT NOT NULL DEFAULT '{}',
+    environmental_co2e_saved_kg REAL NOT NULL DEFAULT 0,
+    environmental_water_saved_l REAL NOT NULL DEFAULT 0,
+    confounding_factors TEXT NOT NULL DEFAULT '',
+    interpretation TEXT NOT NULL DEFAULT '',
+    notes TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+-- 17. Verification Cases & Decisions (Assurance, Disputes, Appeals)
+CREATE TABLE IF NOT EXISTS verification_cases (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    org_id INTEGER REFERENCES organisations(id),
+    project_id INTEGER REFERENCES projects(id),
+    subject_type TEXT NOT NULL,
+    subject_id INTEGER NOT NULL,
+    commitment_id INTEGER,
+    requested_by TEXT NOT NULL DEFAULT '',
+    requested_by_org TEXT NOT NULL DEFAULT '',
+    reviewer TEXT NOT NULL DEFAULT '',
+    reviewer_org TEXT NOT NULL DEFAULT '',
+    standard TEXT NOT NULL DEFAULT 'AgriVerity-V1',
+    evidence_ids_json TEXT NOT NULL DEFAULT '[]',
+    checklist_json TEXT NOT NULL DEFAULT '[]',
+    baseline_loss_bps INTEGER NOT NULL DEFAULT 0,
+    achieved_loss_bps INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN (
+        'pending','in_review','approved','rejected','needs_more_evidence','disputed','appealed'
+    )),
+    notes TEXT NOT NULL DEFAULT '',
+    stellar_case_id INTEGER,
+    stellar_tx_hash TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS verification_decisions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    case_id INTEGER NOT NULL REFERENCES verification_cases(id) ON DELETE CASCADE,
+    action_type TEXT NOT NULL DEFAULT 'review_decision',
+    decision TEXT NOT NULL,
+    reviewer TEXT NOT NULL,
+    reviewer_org TEXT NOT NULL DEFAULT '',
+    rationale TEXT NOT NULL,
+    rationale_hash TEXT NOT NULL,
+    stellar_tx_hash TEXT NOT NULL DEFAULT '',
+    decided_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_ver_dec_case ON verification_decisions(case_id);
+
+-- 18. Stellar Funding Agreements, Escrow, RBF & Cooperative Pools
 """
 
 
