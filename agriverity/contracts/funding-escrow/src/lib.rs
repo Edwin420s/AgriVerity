@@ -645,4 +645,194 @@ impl FundingEscrow {
     }
 
     /// Executes an authorized batch payout to multiple farmers, cooperatives, suppliers, or verifiers.
+    pub fn execute_batch_payout(
+        env: Env,
+        agreement_id: u64,
+        recipients: Vec<Address>,
+        amounts: Vec<i128>,
+        reference_hash: BytesN<32>,
+    ) -> Result<i128, EscrowError> {
+        require_not_paused(&env)?;
+        if recipients.len() != amounts.len() || recipients.is_empty() {
+            return Err(EscrowError::MismatchedBatchLengths);
+        }
+
+        let akey = DataKey::Agreement(agreement_id);
+        let mut agreement: FundingAgreement = env
+            .storage()
+            .persistent()
+            .get(&akey)
+            .ok_or(EscrowError::AgreementNotFound)?;
+        if agreement.cancelled {
+            return Err(EscrowError::AgreementCancelled);
+        }
+        agreement.funder.require_auth();
+
+        let mut total: i128 = 0;
+        for amt in amounts.iter() {
+            if amt <= 0 {
+                return Err(EscrowError::InvalidAmount);
+            }
+            total = total.checked_add(amt).ok_or(EscrowError::Overflow)?;
+        }
+
+        let available = agreement
+            .funded_amount
+            .checked_sub(agreement.released_amount)
+            .and_then(|v| v.checked_sub(agreement.refunded_amount))
+            .ok_or(EscrowError::Overflow)?;
+        if total > available {
+            return Err(EscrowError::InsufficientEscrowBalance);
+        }
+
+        agreement.released_amount = agreement
+            .released_amount
+            .checked_add(total)
+            .ok_or(EscrowError::Overflow)?;
+        env.storage().persistent().set(&akey, &agreement);
+        bump_persistent(&env, &akey);
+        bump_instance(&env);
+
+        let token_client = token::Client::new(&env, &agreement.token);
+        let self_addr = env.current_contract_address();
+        for i in 0..recipients.len() {
+            let recipient = recipients.get(i).unwrap();
+            let amt = amounts.get(i).unwrap();
+            token_client.transfer(&self_addr, &recipient, &amt);
+        }
+
+        env.events().publish(
+            (symbol_short!("batch_py"), agreement_id),
+            (recipients.len(), total, reference_hash),
+        );
+
+        Ok(total)
+    }
+
+    pub fn cancel_agreement(env: Env, agreement_id: u64) -> Result<(), EscrowError> {
+        let akey = DataKey::Agreement(agreement_id);
+        let mut agreement: FundingAgreement = env
+            .storage()
+            .persistent()
+            .get(&akey)
+            .ok_or(EscrowError::AgreementNotFound)?;
+        agreement.funder.require_auth();
+        agreement.cancelled = true;
+        env.storage().persistent().set(&akey, &agreement);
+        bump_persistent(&env, &akey);
+        bump_instance(&env);
+        env.events()
+            .publish((symbol_short!("agr_canc"), agreement_id), agreement.funder);
+        Ok(())
+    }
+
+    /// Refunds a contributor's proportional share of unspent escrow funds after cancellation or deadline.
+    pub fn refund_contributor(
+        env: Env,
+        agreement_id: u64,
+        contributor: Address,
+    ) -> Result<i128, EscrowError> {
+        contributor.require_auth();
+
+        let akey = DataKey::Agreement(agreement_id);
+        let mut agreement: FundingAgreement = env
+            .storage()
+            .persistent()
+            .get(&akey)
+            .ok_or(EscrowError::AgreementNotFound)?;
+
+        if !agreement.cancelled && env.ledger().sequence() < agreement.deadline_ledger {
+            return Err(EscrowError::DeadlineNotReached);
+        }
+
+        let rkey = DataKey::Refunded(agreement_id, contributor.clone());
+        if env.storage().persistent().get(&rkey).unwrap_or(false) {
+            return Err(EscrowError::AlreadyRefunded);
+        }
+
+        let contributed: i128 = env
+            .storage()
+            .persistent()
+            .get(&DataKey::Contribution(agreement_id, contributor.clone()))
+            .unwrap_or(0);
+        if contributed <= 0 || agreement.funded_amount <= 0 {
+            return Err(EscrowError::NoRefundableBalance);
+        }
+
+        let unspent_pool = agreement
+            .funded_amount
+            .checked_sub(agreement.released_amount)
+            .ok_or(EscrowError::Overflow)?;
+        if unspent_pool <= 0 {
+            return Err(EscrowError::NoRefundableBalance);
+        }
+
+        let refund_amount = unspent_pool
+            .checked_mul(contributed)
+            .ok_or(EscrowError::Overflow)?
+            / agreement.funded_amount;
+        if refund_amount <= 0 {
+            return Err(EscrowError::NoRefundableBalance);
+        }
+
+        env.storage().persistent().set(&rkey, &true);
+        bump_persistent(&env, &rkey);
+
+        agreement.refunded_amount = agreement
+            .refunded_amount
+            .checked_add(refund_amount)
+            .ok_or(EscrowError::Overflow)?;
+        env.storage().persistent().set(&akey, &agreement);
+        bump_persistent(&env, &akey);
+        bump_instance(&env);
+
+        let token_client = token::Client::new(&env, &agreement.token);
+        token_client.transfer(&env.current_contract_address(), &contributor, &refund_amount);
+
+        env.events().publish(
+            (symbol_short!("esc_ref"), agreement_id),
+            (contributor, refund_amount),
+        );
+        Ok(refund_amount)
+    }
+
+    pub fn get_agreement(env: Env, agreement_id: u64) -> Result<FundingAgreement, EscrowError> {
+        env.storage()
+            .persistent()
+            .get(&DataKey::Agreement(agreement_id))
+            .ok_or(EscrowError::AgreementNotFound)
+    }
+
+    pub fn get_milestone(
+        env: Env,
+        agreement_id: u64,
+        milestone_id: u64,
+    ) -> Result<Milestone, EscrowError> {
+        env.storage()
+            .persistent()
+            .get(&DataKey::Milestone(agreement_id, milestone_id))
+            .ok_or(EscrowError::MilestoneNotFound)
+    }
+
+    pub fn get_contribution(env: Env, agreement_id: u64, contributor: Address) -> i128 {
+        env.storage()
+            .persistent()
+            .get(&DataKey::Contribution(agreement_id, contributor))
+            .unwrap_or(0)
+    }
+
+    pub fn get_contributors(env: Env, agreement_id: u64) -> Vec<Address> {
+        env.storage()
+            .persistent()
+            .get(&DataKey::Contributors(agreement_id))
+            .unwrap_or_else(|| Vec::new(&env))
+    }
+
+    pub fn get_approvers(env: Env, agreement_id: u64) -> Vec<Address> {
+        env.storage()
+            .persistent()
+            .get(&DataKey::Approvers(agreement_id))
+            .unwrap_or_else(|| Vec::new(&env))
+    }
 }
+
