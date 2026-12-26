@@ -449,3 +449,105 @@ impl EvidenceVerificationRegistry {
     }
 }
 
+#[cfg(test)]
+mod test {
+    use super::*;
+    use soroban_sdk::testutils::Address as _;
+
+    fn setup() -> (Env, EvidenceVerificationRegistryClient<'static>, Address) {
+        let env = Env::default();
+        env.mock_all_auths();
+        let id = env.register(EvidenceVerificationRegistry, ());
+        let client = EvidenceVerificationRegistryClient::new(&env, &id);
+        let admin = Address::generate(&env);
+        client.initialize(&admin);
+        (env, client, admin)
+    }
+
+    #[test]
+    fn evidence_commitment_verification_and_dispute_flow() {
+        let (env, client, _) = setup();
+        let submitter = Address::generate(&env);
+        let verifier = Address::generate(&env);
+        let challenger = Address::generate(&env);
+
+        client.authorize_verifier(&verifier, &symbol_short!("ISO17020"));
+        assert!(client.is_authorized_verifier(&verifier));
+
+        let digest = BytesN::from_array(&env, &[42u8; 32]);
+        let wrong_digest = BytesN::from_array(&env, &[99u8; 32]);
+        client.commit_evidence(
+            &1,
+            &10,
+            &symbol_short!("eval"),
+            &5,
+            &digest,
+            &1,
+            &submitter,
+        );
+        assert!(client.verify_manifest(&1, &digest));
+        assert!(!client.verify_manifest(&1, &wrong_digest));
+
+        // Verifier independence check: submitter cannot verify own evidence
+        client.authorize_verifier(&submitter, &symbol_short!("SELF"));
+        let self_res = client.try_record_verification(
+            &1,
+            &10,
+            &1,
+            &submitter,
+            &VerificationDecision::Approved,
+            &1800,
+            &800,
+            &digest,
+        );
+        assert_eq!(self_res, Err(Ok(VerificationError::SelfVerificationForbidden)));
+
+        // Independent verifier approves
+        let rec = client.record_verification(
+            &1,
+            &10,
+            &1,
+            &verifier,
+            &VerificationDecision::Approved,
+            &1800,
+            &800,
+            &digest,
+        );
+        assert_eq!(rec.decision, VerificationDecision::Approved);
+        assert!(client.is_case_approved(&1));
+
+        // Dispute immediately freezes approval
+        let reason_hash = BytesN::from_array(&env, &[3u8; 32]);
+        client.open_dispute(&1, &challenger, &reason_hash);
+        assert!(!client.is_case_approved(&1));
+
+        // Governance resolves dispute
+        let resolution_hash = BytesN::from_array(&env, &[4u8; 32]);
+        client.resolve_dispute(&1, &VerificationDecision::Approved, &resolution_hash);
+        assert!(client.is_case_approved(&1));
+    }
+
+    #[test]
+    fn revoked_verifier_cannot_approve() {
+        let (env, client, _) = setup();
+        let submitter = Address::generate(&env);
+        let verifier = Address::generate(&env);
+        let digest = BytesN::from_array(&env, &[5u8; 32]);
+
+        client.authorize_verifier(&verifier, &symbol_short!("AUD1"));
+        client.revoke_verifier(&verifier);
+        client.commit_evidence(&1, &1, &symbol_short!("evid"), &1, &digest, &1, &submitter);
+
+        let res = client.try_record_verification(
+            &1,
+            &1,
+            &1,
+            &verifier,
+            &VerificationDecision::Approved,
+            &1500,
+            &700,
+            &digest,
+        );
+        assert_eq!(res, Err(Ok(VerificationError::VerifierNotAuthorized)));
+    }
+}
