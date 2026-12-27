@@ -923,3 +923,109 @@ def export_ledger_csv(project_id: Optional[int] = None) -> str:
     return out.getvalue()
 
 
+# ── Conditional Agricultural Finance: Warehouse Receipts & Insurance Claims ──
+
+def list_warehouse_receipts() -> list[dict[str, Any]]:
+    with connect() as c:
+        rows = c.execute("SELECT * FROM warehouse_receipts ORDER BY id DESC").fetchall()
+    return [{**dict(r), "insured": bool(r["insured"]), "tokenisation_enabled": bool(r["tokenisation_enabled"])} for r in rows]
+
+
+def create_warehouse_receipt(data: dict[str, Any], actor: dict[str, Any]) -> dict[str, Any]:
+    with connect() as c:
+        lot = c.execute("SELECT * FROM agricultural_lots WHERE id=?", (data["lot_id"],)).fetchone()
+    if not lot:
+        raise HTTPException(404, "Agricultural lot not found.")
+
+    legal_ok = bool(data.get("legal_enforceability_verified") and data.get("custodian_licence"))
+    legal_status = "custody_and_title_verified" if legal_ok else "custody_verification_required"
+    digest = deterministic_manifest(data)["digest"]
+    ts = now_iso()
+    with transaction() as c:
+        cur = c.execute(
+            """INSERT INTO warehouse_receipts(
+                org_id, lot_id, receipt_number, custodian_name, custodian_licence,
+                stored_quantity, unit, quality_grade, lien_holder, insured,
+                legal_enforceability_status, tokenisation_enabled, commitment_digest, created_at
+            ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                actor.get("org_id"),
+                data["lot_id"],
+                data["receipt_number"],
+                data["custodian_name"],
+                data.get("custodian_licence", ""),
+                float(data["stored_quantity"]),
+                data.get("unit", "kg"),
+                data.get("quality_grade", "A"),
+                data.get("lien_holder", ""),
+                1 if data.get("insured") else 0,
+                legal_status,
+                1 if legal_ok else 0,
+                digest,
+                ts,
+            ),
+        )
+        rid = cur.lastrowid
+        write_audit_and_outbox(
+            c, actor["id"], "created", "warehouse_receipt", rid, {"receipt_number": data["receipt_number"], "legal_status": legal_status}, ts=ts
+        )
+    with connect() as c:
+        row = dict(c.execute("SELECT * FROM warehouse_receipts WHERE id=?", (rid,)).fetchone())
+    row["insured"] = bool(row["insured"])
+    row["tokenisation_enabled"] = bool(row["tokenisation_enabled"])
+    return row
+
+
+def list_insurance_claims() -> list[dict[str, Any]]:
+    with connect() as c:
+        rows = c.execute("SELECT * FROM insurance_claims ORDER BY id DESC").fetchall()
+    return [parse_json_fields(dict(r)) for r in rows]
+
+
+def create_insurance_claim(data: dict[str, Any], actor: dict[str, Any]) -> dict[str, Any]:
+    ts = now_iso()
+    with transaction() as c:
+        cur = c.execute(
+            """INSERT INTO insurance_claims(
+                org_id, project_id, policy_reference, insurer_name, event_description,
+                claimed_loss_amount, currency, evidence_ids_json, assessor_status,
+                approved_payout_amount, created_at, updated_at
+            ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, 'pending_insurer_review', 0, ?, ?)""",
+            (
+                actor.get("org_id"),
+                data.get("project_id"),
+                data["policy_reference"],
+                data["insurer_name"],
+                data["event_description"],
+                float(data["claimed_loss_amount"]),
+                data.get("currency", "USD"),
+                json.dumps(data.get("evidence_ids", [])),
+                ts,
+                ts,
+            ),
+        )
+        cid = cur.lastrowid
+        write_audit_and_outbox(
+            c, actor["id"], "created", "insurance_claim", cid, {"policy_reference": data["policy_reference"], "insurer": data["insurer_name"]}, ts=ts
+        )
+    with connect() as c:
+        return parse_json_fields(dict(c.execute("SELECT * FROM insurance_claims WHERE id=?", (cid,)).fetchone()))
+
+
+def decide_insurance_claim(claim_id: int, data: dict[str, Any], actor: dict[str, Any]) -> dict[str, Any]:
+    if actor["role"] not in ("reviewer", "admin", "funder"):
+        raise HTTPException(403, "Insurer assessor or admin role required.")
+    ts = now_iso()
+    with transaction() as c:
+        row = c.execute("SELECT * FROM insurance_claims WHERE id=?", (claim_id,)).fetchone()
+        if not row:
+            raise HTTPException(404, "Insurance claim not found.")
+        c.execute(
+            "UPDATE insurance_claims SET assessor_status=?, approved_payout_amount=?, updated_at=? WHERE id=?",
+            (data["assessor_status"], float(data.get("approved_payout_amount", 0)), ts, claim_id),
+        )
+        write_audit_and_outbox(
+            c, actor["id"], "assessed", "insurance_claim", claim_id, data, ts=ts
+        )
+    with connect() as c:
+        return parse_json_fields(dict(c.execute("SELECT * FROM insurance_claims WHERE id=?", (claim_id,)).fetchone()))
