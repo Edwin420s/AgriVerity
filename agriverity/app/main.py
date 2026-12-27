@@ -481,3 +481,302 @@ def milestone_resolve_dispute(
     )
 
 
+# ── Agricultural Lots & GS1 EPCIS 2.0 Traceability ────────────────────────────
+
+@app.get("/api/lots", tags=["Traceability"])
+def lots_list(project_id: Optional[int] = None, limit: int = 200, user=Depends(current_actor)):
+    return traceability.list_lots(project_id=project_id, limit=limit)
+
+
+@app.get("/api/lots/{lot_id}", tags=["Traceability"])
+def lot_detail(lot_id: int, user=Depends(current_actor)):
+    lot = traceability.get_lot(lot_id)
+    if not lot:
+        raise HTTPException(404, "Lot not found.")
+    return lot
+
+
+@app.post("/api/lots", tags=["Traceability"])
+def lots_create(payload: schemas.LotIn, user=Depends(current_actor)):
+    return traceability.create_lot(payload.model_dump(), user)
+
+
+@app.post("/api/lots/{lot_id}/events", tags=["Traceability"])
+def lot_event_add(lot_id: int, payload: schemas.EventIn, user=Depends(current_actor)):
+    return traceability.append_lot_event(lot_id, payload.model_dump(), user)
+
+
+@app.get("/api/lots/{lot_id}/epcis", tags=["Traceability"])
+def lot_epcis_export(lot_id: int, user=Depends(current_actor)):
+    return traceability.export_lot_epcis2(lot_id)
+
+
+@app.post("/api/lots/{lot_id}/epcis", tags=["Traceability"])
+def lot_epcis_import(lot_id: int, payload: schemas.EpcisImportIn, user=Depends(current_actor)):
+    return traceability.import_lot_epcis2(lot_id, payload.epcis_document, user)
+
+
+# ── Sensors & Observations (OGC SensorThings API 2.0) ────────────────────────
+
+@app.get("/api/sensors", tags=["Observations & IoT"])
+def sensors_list(user=Depends(current_actor)):
+    return observations.list_devices()
+
+
+@app.post("/api/sensors", tags=["Observations & IoT"])
+def sensors_create(payload: schemas.SensorDeviceIn, user=Depends(current_actor)):
+    return observations.create_device(payload.model_dump(), user)
+
+
+@app.get("/api/observations", tags=["Observations & IoT"])
+def observations_list(
+    project_id: Optional[int] = None,
+    lot_id: Optional[int] = None,
+    quality_status: str = "",
+    limit: int = 200,
+    user=Depends(current_actor),
+):
+    return observations.list_observations(
+        project_id=project_id, lot_id=lot_id, quality_status=quality_status, limit=limit
+    )
+
+
+@app.post("/api/observations", tags=["Observations & IoT"])
+def observations_create(payload: schemas.ObservationIn, user=Depends(current_actor)):
+    return observations.create_observation(payload.model_dump(), user)
+
+
+@app.patch("/api/observations/{observation_id}/review", tags=["Observations & IoT"])
+def observations_review(
+    observation_id: int,
+    payload: schemas.ObservationReviewIn,
+    user=Depends(current_actor),
+):
+    return observations.review_observation(
+        observation_id, payload.quality_status, payload.notes, user
+    )
+
+
+@app.get("/api/sensorthings/v2.0", tags=["Observations & IoT"])
+def sensorthings_feed(user=Depends(current_actor)):
+    return observations.export_sensorthings_feed()
+
+
+@app.post("/api/sensorthings/v2.0/Observations", tags=["Observations & IoT"])
+def sensorthings_ingest(
+    payload: schemas.SensorThingsObservationIn, user=Depends(current_actor)
+):
+    return observations.ingest_sensorthings_observation(payload.model_dump(), user)
+
+
+# ── Impact Evaluations & Economic Modelling ───────────────────────────────────
+
+@app.get("/api/evaluations", tags=["Impact Evaluation"])
+def evaluations_list(
+    project_id: Optional[int] = None, limit: int = 200, user=Depends(current_actor)
+):
+    return evaluation.list_evaluations(project_id=project_id, limit=limit)
+
+
+@app.post("/api/evaluations", tags=["Impact Evaluation"])
+def evaluations_create(payload: schemas.EvaluationIn, user=Depends(current_actor)):
+    return evaluation.create_evaluation(payload.model_dump(), user)
+
+
+# ── Independent Verification, Disputes & Appeals ──────────────────────────────
+
+@app.get("/api/verifications", tags=["Verification"])
+def verifications_list(
+    project_id: Optional[int] = None, limit: int = 200, user=Depends(current_actor)
+):
+    return verification.list_verifications(project_id=project_id, limit=limit)
+
+
+@app.post("/api/verifications", tags=["Verification"])
+def verifications_create(payload: schemas.VerificationIn, user=Depends(current_actor)):
+    return verification.create_verification(payload.model_dump(), user)
+
+
+@app.post("/api/verifications/{case_id}/decision", tags=["Verification"])
+def verification_decision(
+    case_id: int, payload: schemas.DecisionIn, user=Depends(current_actor)
+):
+    return verification.record_decision(case_id, payload.model_dump(), user)
+
+
+@app.post("/api/verifications/{case_id}/dispute", tags=["Verification"])
+def verification_dispute(
+    case_id: int, payload: schemas.DisputeIn, user=Depends(current_actor)
+):
+    return verification.open_dispute(case_id, payload.model_dump(), user)
+
+
+@app.post("/api/verifications/{case_id}/resolve", tags=["Verification"])
+def verification_resolve(
+    case_id: int, payload: schemas.DisputeResolutionIn, user=Depends(current_actor)
+):
+    return verification.resolve_dispute(case_id, payload.model_dump(), user)
+
+
+@app.put("/api/verifications/{case_id}/checklist", tags=["Verification"])
+def verification_checklist_update(
+    case_id: int, payload: schemas.ChecklistUpdateIn, user=Depends(current_actor)
+):
+    return verification.update_checklist(case_id, payload.checklist, user)
+
+
+# ── Finance, Soroban Escrow, RBF, Cooperative Pools & Accounting ──────────────
+
+@app.get("/api/funding-agreements", tags=["Finance & Escrow"])
+def agreements_list(project_id: Optional[int] = None, user=Depends(current_actor)):
+    return finance.list_funding_agreements(project_id=project_id)
+
+
+@app.post("/api/funding-agreements", tags=["Finance & Escrow"])
+def agreements_create(
+    payload: schemas.FundingAgreementIn,
+    idempotency_key: Optional[str] = Header(default=None),
+    user=Depends(current_actor),
+):
+    cached = check_idempotency(idempotency_key)
+    if cached:
+        return JSONResponse(status_code=cached["status_code"], content=cached["response"])
+    result = finance.create_funding_agreement(payload.model_dump(), user)
+    store_idempotency(idempotency_key, "POST", "/api/funding-agreements", 200, result)
+    return result
+
+
+@app.post("/api/funding-agreements/{agreement_id}/fund", tags=["Finance & Escrow"])
+def agreement_fund(
+    agreement_id: int,
+    payload: schemas.AgreementFundIn,
+    idempotency_key: Optional[str] = Header(default=None),
+    user=Depends(current_actor),
+):
+    cached = check_idempotency(idempotency_key)
+    if cached:
+        return JSONResponse(status_code=cached["status_code"], content=cached["response"])
+    result = finance.fund_agreement(agreement_id, payload.model_dump(), user)
+    store_idempotency(idempotency_key, "POST", f"/api/funding-agreements/{agreement_id}/fund", 200, result)
+    return result
+
+
+@app.post("/api/funding-agreements/{agreement_id}/cancel", tags=["Finance & Escrow"])
+def agreement_cancel(
+    agreement_id: int, payload: schemas.AgreementCancelIn, user=Depends(current_actor)
+):
+    return finance.cancel_funding_agreement(agreement_id, payload.reason, user)
+
+
+@app.post("/api/funding-agreements/{agreement_id}/contributions/{contribution_id}/refund", tags=["Finance & Escrow"])
+def agreement_contributor_refund(
+    agreement_id: int, contribution_id: int, user=Depends(current_actor)
+):
+    return finance.refund_pool_contributor(agreement_id, contribution_id, user)
+
+
+@app.post("/api/milestones/{milestone_id}/release", tags=["Finance & Escrow"])
+def milestone_release(
+    milestone_id: int,
+    agreement_id: int = Query(...),
+    stellar_tx_hash: str = Query(default=""),
+    idempotency_key: Optional[str] = Header(default=None),
+    user=Depends(current_actor),
+):
+    cached = check_idempotency(idempotency_key)
+    if cached:
+        return JSONResponse(status_code=cached["status_code"], content=cached["response"])
+    result = finance.release_milestone_funds(
+        milestone_id, agreement_id, user, stellar_tx_hash=stellar_tx_hash
+    )
+    store_idempotency(idempotency_key, "POST", f"/api/milestones/{milestone_id}/release", 200, result)
+    return result
+
+
+@app.post("/api/funding/batch-payout", tags=["Finance & Escrow"])
+def funding_batch_payout(
+    payload: schemas.BatchPayoutIn,
+    idempotency_key: Optional[str] = Header(default=None),
+    user=Depends(current_actor),
+):
+    cached = check_idempotency(idempotency_key)
+    if cached:
+        return JSONResponse(status_code=cached["status_code"], content=cached["response"])
+    result = finance.execute_batch_payout(payload.model_dump(), user)
+    store_idempotency(idempotency_key, "POST", "/api/funding/batch-payout", 200, result)
+    return result
+
+
+@app.get("/api/funding", tags=["Finance & Escrow"])
+def funding_list(
+    project_id: Optional[int] = None, limit: int = 200, user=Depends(current_actor)
+):
+    return finance.list_funding_transactions(project_id=project_id, limit=limit)
+
+
+@app.post("/api/funding", tags=["Finance & Escrow"])
+def funding_create(
+    payload: schemas.FundingIn,
+    idempotency_key: Optional[str] = Header(default=None),
+    user=Depends(current_actor),
+):
+    cached = check_idempotency(idempotency_key)
+    if cached:
+        return JSONResponse(status_code=cached["status_code"], content=cached["response"])
+    result = finance.record_funding_transaction(payload.model_dump(), user)
+    store_idempotency(idempotency_key, "POST", "/api/funding", 200, result)
+    return result
+
+
+@app.post("/api/funding/{tx_id}/reverse", tags=["Finance & Escrow"])
+def funding_reverse(
+    tx_id: int, payload: schemas.ReversalIn, user=Depends(require_roles("funder", "admin"))
+):
+    return finance.reverse_funding_transaction(tx_id, payload.reason, user)
+
+
+@app.get("/api/ledger/trial-balance", tags=["Finance & Escrow"])
+def ledger_balance(project_id: Optional[int] = None, user=Depends(current_actor)):
+    return finance.ledger_trial_balance(project_id=project_id)
+
+
+@app.get("/api/exports/ledger.csv", tags=["Finance & Escrow"])
+def export_ledger_csv(project_id: Optional[int] = None, user=Depends(current_actor)):
+    return Response(
+        finance.export_ledger_csv(project_id=project_id),
+        media_type="text/csv",
+        headers={"Content-Disposition": "attachment; filename=agriverity-double-entry-ledger.csv"},
+    )
+
+
+@app.get("/api/warehouse-receipts", tags=["Conditional Finance"])
+def warehouse_receipts_list(user=Depends(current_actor)):
+    return finance.list_warehouse_receipts()
+
+
+@app.post("/api/warehouse-receipts", tags=["Conditional Finance"])
+def warehouse_receipts_create(
+    payload: schemas.WarehouseReceiptIn, user=Depends(current_actor)
+):
+    return finance.create_warehouse_receipt(payload.model_dump(), user)
+
+
+@app.get("/api/insurance-claims", tags=["Conditional Finance"])
+def insurance_claims_list(user=Depends(current_actor)):
+    return finance.list_insurance_claims()
+
+
+@app.post("/api/insurance-claims", tags=["Conditional Finance"])
+def insurance_claims_create(
+    payload: schemas.InsuranceClaimIn, user=Depends(current_actor)
+):
+    return finance.create_insurance_claim(payload.model_dump(), user)
+
+
+@app.post("/api/insurance-claims/{claim_id}/decision", tags=["Conditional Finance"])
+def insurance_claims_decide(
+    claim_id: int, payload: schemas.InsuranceClaimDecisionIn, user=Depends(current_actor)
+):
+    return finance.decide_insurance_claim(claim_id, payload.model_dump(), user)
+
+
