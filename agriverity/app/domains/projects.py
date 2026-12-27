@@ -284,3 +284,159 @@ def update_project_policy(
     return get_project(project_id)
 
 
+def add_milestone(project_id: int, data: dict[str, Any], actor: dict[str, Any]) -> dict[str, Any]:
+    if not get_project(project_id):
+        raise HTTPException(404, "Project not found")
+    ts = now_iso()
+    with transaction() as c:
+        cur = c.execute(
+            """INSERT INTO project_milestones(
+                project_id, agreement_id, sequence_no, title, description, amount, currency,
+                recipient_name, recipient_stellar_address, due_date, deadline_ledger,
+                is_rbf, verification_case_id, approval_threshold, approvals_json,
+                status, created_at, updated_at
+            ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', 'pending', ?, ?)""",
+            (
+                project_id,
+                data.get("agreement_id"),
+                int(data.get("sequence_no", 1)),
+                data["title"],
+                data.get("description", ""),
+                float(data.get("amount", 0)),
+                data.get("currency", "USD"),
+                data.get("recipient_name", ""),
+                data.get("recipient_stellar_address", ""),
+                data.get("due_date", ""),
+                int(data.get("deadline_ledger", 0)),
+                1 if data.get("is_rbf") else 0,
+                data.get("verification_case_id"),
+                int(data.get("approval_threshold", 1)),
+                ts,
+                ts,
+            ),
+        )
+        mid = cur.lastrowid
+        write_audit_and_outbox(
+            c,
+            actor["id"],
+            "milestone_added",
+            "project_milestone",
+            mid,
+            {"project_id": project_id, "title": data["title"], "amount": float(data.get("amount", 0))},
+            actor_role=actor.get("role", ""),
+            outbox_event="milestone.created",
+            ts=ts,
+        )
+    return get_milestone(mid)
+
+
+def get_milestone(milestone_id: int) -> Optional[dict[str, Any]]:
+    with connect() as c:
+        row = c.execute("SELECT * FROM project_milestones WHERE id=?", (milestone_id,)).fetchone()
+    if not row:
+        return None
+    d = parse_json_fields(dict(row))
+    d["is_rbf"] = bool(d["is_rbf"])
+    return d
+
+
+def approve_milestone(
+    milestone_id: int, approver_name: str, rationale: str, actor: dict[str, Any]
+) -> dict[str, Any]:
+    ms = get_milestone(milestone_id)
+    if not ms:
+        raise HTTPException(404, "Milestone not found")
+    if ms["status"] == "released":
+        raise HTTPException(409, "Milestone has already been released.")
+    if ms["status"] == "disputed":
+        raise HTTPException(409, "Milestone is currently disputed and frozen.")
+
+    signer = approver_name.strip() or actor["id"]
+    approvals = ms.get("approvals", [])
+    if any(a.get("approver") == signer for a in approvals):
+        raise HTTPException(409, f"Approver '{signer}' has already approved this milestone.")
+
+    ts = now_iso()
+    approvals.append({"approver": signer, "role": actor.get("role", ""), "rationale": rationale, "approved_at": ts})
+    next_status = "approved" if len(approvals) >= int(ms["approval_threshold"]) else "submitted"
+    with transaction() as c:
+        c.execute(
+            "UPDATE project_milestones SET approvals_json=?, status=?, updated_at=? WHERE id=?",
+            (json.dumps(approvals), next_status, ts, milestone_id),
+        )
+        write_audit_and_outbox(
+            c,
+            actor["id"],
+            "milestone_approved",
+            "project_milestone",
+            milestone_id,
+            {"approver": signer, "approval_count": len(approvals), "threshold": ms["approval_threshold"], "status": next_status},
+            actor_role=actor.get("role", ""),
+            outbox_event="milestone.approved",
+            ts=ts,
+        )
+    return get_milestone(milestone_id)
+
+
+def dispute_milestone(milestone_id: int, reason: str, actor: dict[str, Any]) -> dict[str, Any]:
+    ms = get_milestone(milestone_id)
+    if not ms:
+        raise HTTPException(404, "Milestone not found")
+    if ms["status"] == "released":
+        raise HTTPException(409, "Released milestone cannot be frozen; open a financial reversal or audit case.")
+    ts = now_iso()
+    with transaction() as c:
+        c.execute(
+            "UPDATE project_milestones SET status='disputed', updated_at=? WHERE id=?",
+            (ts, milestone_id),
+        )
+        write_audit_and_outbox(
+            c,
+            actor["id"],
+            "milestone_disputed",
+            "project_milestone",
+            milestone_id,
+            {"reason": reason},
+            actor_role=actor.get("role", ""),
+            outbox_event="milestone.disputed",
+            ts=ts,
+        )
+    return get_milestone(milestone_id)
+
+
+def resolve_milestone_dispute(
+    milestone_id: int,
+    clear_dispute: bool,
+    resolution_notes: str,
+    actor: dict[str, Any],
+) -> dict[str, Any]:
+    if actor["role"] != "admin":
+        raise HTTPException(403, "Platform administrator role required to resolve milestone disputes.")
+    ms = get_milestone(milestone_id)
+    if not ms:
+        raise HTTPException(404, "Milestone not found.")
+    if ms["status"] != "disputed":
+        raise HTTPException(409, "Milestone is not currently disputed.")
+    approvals = ms.get("approvals", [])
+    if clear_dispute:
+        next_status = "approved" if len(approvals) >= int(ms["approval_threshold"]) else ("submitted" if approvals else "pending")
+    else:
+        next_status = "rejected"
+    ts = now_iso()
+    with transaction() as c:
+        c.execute(
+            "UPDATE project_milestones SET status=?, updated_at=? WHERE id=?",
+            (next_status, ts, milestone_id),
+        )
+        write_audit_and_outbox(
+            c,
+            actor["id"],
+            "milestone_dispute_resolved",
+            "project_milestone",
+            milestone_id,
+            {"clear_dispute": clear_dispute, "new_status": next_status, "resolution_notes": resolution_notes},
+            actor_role=actor.get("role", ""),
+            outbox_event="milestone.dispute_resolved",
+            ts=ts,
+        )
+    return get_milestone(milestone_id)
