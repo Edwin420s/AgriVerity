@@ -467,3 +467,459 @@ def release_milestone_funds(
     }
 
 
+def record_funding_transaction(data: dict[str, Any], actor: dict[str, Any]) -> dict[str, Any]:
+    tx_type = data["transaction_type"]
+    amount = float(data["amount"])
+    fx_rate = float(data.get("fx_rate", 1.0))
+    provider_fee = float(data.get("provider_fee", 0.0))
+    network_fee = float(data.get("network_fee", 0.0))
+    net_settlement = round(max(0.0, amount * fx_rate - provider_fee - network_fee), 4)
+    debit_acct, credit_acct = ACCOUNT_MAPPING.get(
+        tx_type, ("settled_disbursement", "escrow_vault")
+    )
+    ts = now_iso()
+    with transaction() as c:
+        if not c.execute("SELECT 1 FROM projects WHERE id=?", (data["project_id"],)).fetchone():
+            raise HTTPException(404, f"Project {data['project_id']} not found.")
+        journal_id = _post_journal(
+            c,
+            data["project_id"],
+            debit_acct,
+            credit_acct,
+            amount,
+            data.get("currency", "USD"),
+            f"{tx_type}: {data.get('notes', '')}".strip(": "),
+            reference=data.get("external_reference", ""),
+            stellar_tx_hash=data.get("stellar_tx_hash", ""),
+            ts=ts,
+        )
+        if provider_fee > 0:
+            _post_journal(
+                c,
+                data["project_id"],
+                "fx_fee_expense",
+                "escrow_vault",
+                provider_fee,
+                data.get("currency", "USD"),
+                f"Provider/anchor fee for {tx_type}",
+                reference=data.get("fx_quote_ref", ""),
+                ts=ts,
+            )
+        recon = "reconciled" if data.get("stellar_tx_hash") else "unreconciled"
+        cur = c.execute(
+            """INSERT INTO funding_transactions(
+                org_id, project_id, agreement_id, milestone_id, transaction_type, amount,
+                currency, settlement_asset, fx_rate, fx_quote_ref, provider_fee, network_fee,
+                net_settlement_amount, payer, payee, payee_stellar_address, provider,
+                anchor_domain, external_reference, stellar_tx_hash, journal_id,
+                reconciliation_status, status, notes, created_at
+            ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                actor.get("org_id"),
+                data["project_id"],
+                data.get("agreement_id"),
+                data.get("milestone_id"),
+                tx_type,
+                amount,
+                data.get("currency", "USD"),
+                data.get("settlement_asset", "USDC"),
+                fx_rate,
+                data.get("fx_quote_ref", ""),
+                provider_fee,
+                network_fee,
+                net_settlement,
+                data.get("payer", ""),
+                data.get("payee", ""),
+                data.get("payee_stellar_address", ""),
+                data.get("provider", "stellar_soroban"),
+                data.get("anchor_domain", ""),
+                data.get("external_reference", ""),
+                data.get("stellar_tx_hash", ""),
+                journal_id,
+                recon,
+                data.get("status", "recorded"),
+                data.get("notes", ""),
+                ts,
+            ),
+        )
+        tid = cur.lastrowid
+        write_audit_and_outbox(
+            c,
+            actor["id"],
+            "recorded",
+            "funding_transaction",
+            tid,
+            {"journal_id": journal_id, "amount": amount, "currency": data.get("currency", "USD"), "type": tx_type},
+            actor_role=actor.get("role", ""),
+            outbox_event="funding.recorded",
+            ts=ts,
+        )
+    with connect() as c:
+        return dict(c.execute("SELECT * FROM funding_transactions WHERE id=?", (tid,)).fetchone())
+
+
+def execute_batch_payout(data: dict[str, Any], actor: dict[str, Any]) -> dict[str, Any]:
+    agr = get_funding_agreement(data["agreement_id"])
+    if not agr:
+        raise HTTPException(404, "Funding agreement not found.")
+    if agr["status"] == "cancelled":
+        raise HTTPException(409, "Cannot disburse funds from a cancelled funding agreement.")
+    total = round(sum(float(item["amount"]) for item in data["items"]), 4)
+    if total > agr["available_balance"]:
+        raise HTTPException(
+            409,
+            f"Batch payout total ({total}) exceeds available escrow balance ({agr['available_balance']}).",
+        )
+    ts = now_iso()
+    created_txs = []
+    with transaction() as c:
+        for item in data["items"]:
+            amt = float(item["amount"])
+            tx_type = "farmer_payout" if item.get("recipient_role") == "farmer" else "supplier_payout"
+            jid = _post_journal(
+                c,
+                agr["project_id"],
+                "settled_disbursement",
+                "escrow_vault",
+                amt,
+                data.get("currency", agr["asset_code"]),
+                f"Batch payout to {item['recipient_name']} ({item.get('recipient_role', 'beneficiary')})",
+                reference=f"batch:agr:{agr['id']}",
+                ts=ts,
+            )
+            cur = c.execute(
+                """INSERT INTO funding_transactions(
+                    org_id, project_id, agreement_id, transaction_type, amount, currency,
+                    settlement_asset, fx_rate, net_settlement_amount, payer, payee,
+                    payee_stellar_address, provider, external_reference, journal_id,
+                    reconciliation_status, status, notes, created_at
+                ) VALUES(?, ?, ?, ?, ?, ?, ?, 1.0, ?, ?, ?, ?, 'stellar_soroban', ?, ?, 'pending_chain', 'disbursed', ?, ?)""",
+                (
+                    actor.get("org_id"),
+                    agr["project_id"],
+                    agr["id"],
+                    tx_type,
+                    amt,
+                    data.get("currency", agr["asset_code"]),
+                    data.get("settlement_asset", agr["asset_code"]),
+                    amt,
+                    f"Escrow #{agr['id']}",
+                    item["recipient_name"],
+                    item.get("stellar_address", ""),
+                    f"batch:agr:{agr['id']}",
+                    jid,
+                    data.get("notes", ""),
+                    ts,
+                ),
+            )
+            created_txs.append({"id": cur.lastrowid, "payee": item["recipient_name"], "amount": amt, "journal_id": jid})
+        new_released = round(float(agr["released_amount"]) + total, 4)
+        c.execute(
+            "UPDATE funding_agreements SET released_amount=?, updated_at=? WHERE id=?",
+            (new_released, ts, agr["id"]),
+        )
+        write_audit_and_outbox(
+            c,
+            actor["id"],
+            "batch_payout",
+            "funding_agreement",
+            agr["id"],
+            {"recipient_count": len(created_txs), "total_amount": total},
+            actor_role=actor.get("role", ""),
+            outbox_event="funding.batch_payout",
+            ts=ts,
+        )
+    return {"agreement_id": agr["id"], "recipient_count": len(created_txs), "total_disbursed": total, "transactions": created_txs}
+
+
+def reverse_funding_transaction(tx_id: int, reason: str, actor: dict[str, Any]) -> dict[str, Any]:
+    """Creates an explicit reversing double-entry journal without altering original history."""
+    with connect() as c:
+        orig = c.execute("SELECT * FROM funding_transactions WHERE id=?", (tx_id,)).fetchone()
+        if not orig:
+            raise HTTPException(404, "Funding transaction not found.")
+        orig_d = dict(orig)
+        if orig_d["reconciliation_status"] == "reversed":
+            raise HTTPException(409, "Transaction has already been reversed.")
+        orig_entries = c.execute(
+            "SELECT * FROM ledger_entries WHERE journal_id=?", (orig_d["journal_id"],)
+        ).fetchall()
+
+    ts = now_iso()
+    rev_journal = str(uuid.uuid4())
+    with transaction() as c:
+        for e in orig_entries:
+            flipped = "credit" if e["direction"] == "debit" else "debit"
+            c.execute(
+                """INSERT INTO ledger_entries(
+                    journal_id, project_id, account_code, direction, amount, currency,
+                    description, reference, reversal_of_journal_id, created_at
+                ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    rev_journal,
+                    e["project_id"],
+                    e["account_code"],
+                    flipped,
+                    e["amount"],
+                    e["currency"],
+                    f"REVERSAL of journal {orig_d['journal_id']}: {reason}",
+                    f"reversal:{tx_id}",
+                    orig_d["journal_id"],
+                    ts,
+                ),
+            )
+        c.execute(
+            "UPDATE funding_transactions SET reconciliation_status='reversed' WHERE id=?", (tx_id,)
+        )
+        cur = c.execute(
+            """INSERT INTO funding_transactions(
+                org_id, project_id, agreement_id, transaction_type, amount, currency,
+                settlement_asset, fx_rate, net_settlement_amount, payer, payee,
+                provider, external_reference, journal_id, reversal_of_id,
+                reconciliation_status, status, notes, created_at
+            ) VALUES(?, ?, ?, 'adjustment', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'reconciled', 'reversal', ?, ?)""",
+            (
+                actor.get("org_id"),
+                orig_d["project_id"],
+                orig_d["agreement_id"],
+                orig_d["amount"],
+                orig_d["currency"],
+                orig_d["settlement_asset"],
+                orig_d["fx_rate"],
+                orig_d["net_settlement_amount"],
+                orig_d["payee"],
+                orig_d["payer"],
+                orig_d["provider"],
+                f"reversal:{tx_id}",
+                rev_journal,
+                tx_id,
+                reason,
+                ts,
+            ),
+        )
+        rev_tx_id = cur.lastrowid
+        write_audit_and_outbox(
+            c,
+            actor["id"],
+            "reversed",
+            "funding_transaction",
+            tx_id,
+            {"reversal_tx_id": rev_tx_id, "reversal_journal_id": rev_journal, "reason": reason},
+            actor_role=actor.get("role", ""),
+            ts=ts,
+        )
+    return {"original_tx_id": tx_id, "reversal_tx_id": rev_tx_id, "reversal_journal_id": rev_journal, "reason": reason}
+
+
+def cancel_funding_agreement(agreement_id: int, reason: str, actor: dict[str, Any]) -> dict[str, Any]:
+    if actor["role"] not in ("funder", "admin"):
+        raise HTTPException(403, "Funder or admin role required to cancel an escrow agreement.")
+    agr = get_funding_agreement(agreement_id)
+    if not agr:
+        raise HTTPException(404, "Funding agreement not found.")
+    if agr["status"] == "cancelled":
+        raise HTTPException(409, "Agreement is already cancelled.")
+    ts = now_iso()
+    with transaction() as c:
+        c.execute(
+            "UPDATE funding_agreements SET status='cancelled', updated_at=? WHERE id=?",
+            (ts, agreement_id),
+        )
+        write_audit_and_outbox(
+            c,
+            actor["id"],
+            "cancelled",
+            "funding_agreement",
+            agreement_id,
+            {"reason": reason, "unspent_pool": agr["available_balance"]},
+            actor_role=actor.get("role", ""),
+            outbox_event="funding_agreement.cancelled",
+            ts=ts,
+        )
+    return get_funding_agreement(agreement_id)
+
+
+def refund_pool_contributor(
+    agreement_id: int, contribution_id: int, actor: dict[str, Any]
+) -> dict[str, Any]:
+    """Refunds a contributor's proportional share of remaining unspent escrow funds after cancellation."""
+    agr = get_funding_agreement(agreement_id)
+    if not agr:
+        raise HTTPException(404, "Funding agreement not found.")
+    if agr["status"] != "cancelled":
+        raise HTTPException(409, "Agreement must be cancelled before claiming proportional refunds.")
+
+    with connect() as c:
+        crow = c.execute(
+            "SELECT * FROM pool_contributions WHERE id=? AND agreement_id=?",
+            (contribution_id, agreement_id),
+        ).fetchone()
+    if not crow:
+        raise HTTPException(404, "Contribution record not found.")
+    contrib = dict(crow)
+    if float(contrib["refunded_amount"]) > 0:
+        raise HTTPException(409, "Invariant violation: contributor has already been refunded.")
+
+    unspent_pool = round(float(agr["funded_amount"]) - float(agr["released_amount"]), 4)
+    if unspent_pool <= 0 or float(agr["funded_amount"]) <= 0:
+        raise HTTPException(409, "No unspent balance remains to refund.")
+
+    refund_amount = round(unspent_pool * (float(contrib["amount"]) / float(agr["funded_amount"])), 4)
+    if refund_amount <= 0 or refund_amount > agr["available_balance"] + 0.001:
+        raise HTTPException(409, "Calculated refund exceeds available escrow balance.")
+
+    ts = now_iso()
+    with transaction() as c:
+        c.execute(
+            "UPDATE pool_contributions SET refunded_amount=?, status='refunded' WHERE id=?",
+            (refund_amount, contribution_id),
+        )
+        new_refunded = round(float(agr["refunded_amount"]) + refund_amount, 4)
+        c.execute(
+            "UPDATE funding_agreements SET refunded_amount=?, updated_at=? WHERE id=?",
+            (new_refunded, ts, agreement_id),
+        )
+        journal_id = _post_journal(
+            c,
+            agr["project_id"],
+            "refund_liability",
+            "escrow_vault",
+            refund_amount,
+            agr["asset_code"],
+            f"Proportional pool refund to {contrib['contributor_name']}",
+            reference=f"refund:agr:{agreement_id}:contrib:{contribution_id}",
+            ts=ts,
+        )
+        c.execute(
+            """INSERT INTO funding_transactions(
+                org_id, project_id, agreement_id, transaction_type, amount, currency,
+                settlement_asset, fx_rate, net_settlement_amount, payer, payee,
+                payee_stellar_address, provider, external_reference, journal_id,
+                reconciliation_status, status, notes, created_at
+            ) VALUES(?, ?, ?, 'refund', ?, ?, ?, 1.0, ?, ?, ?, ?, 'stellar_soroban', ?, ?, 'pending_chain', 'refunded', ?, ?)""",
+            (
+                actor.get("org_id"),
+                agr["project_id"],
+                agreement_id,
+                refund_amount,
+                agr["asset_code"],
+                agr["asset_code"],
+                refund_amount,
+                f"Escrow #{agreement_id}",
+                contrib["contributor_name"],
+                contrib["contributor_stellar_address"],
+                f"refund:{contribution_id}",
+                journal_id,
+                f"Proportional cooperative pool refund ({round(float(contrib['amount'])/float(agr['funded_amount'])*100,2)}% share of {unspent_pool})",
+                ts,
+            ),
+        )
+        write_audit_and_outbox(
+            c,
+            actor["id"],
+            "contributor_refunded",
+            "funding_agreement",
+            agreement_id,
+            {"contribution_id": contribution_id, "contributor": contrib["contributor_name"], "refund_amount": refund_amount},
+            outbox_event="funding_agreement.refunded",
+            ts=ts,
+        )
+    return {
+        "agreement_id": agreement_id,
+        "contribution_id": contribution_id,
+        "contributor_name": contrib["contributor_name"],
+        "refund_amount": refund_amount,
+        "asset_code": agr["asset_code"],
+        "journal_id": journal_id,
+    }
+
+
+def list_funding_transactions(project_id: Optional[int] = None, limit: int = 200) -> list[dict[str, Any]]:
+    with connect() as c:
+        if project_id is not None:
+            rows = c.execute(
+                "SELECT * FROM funding_transactions WHERE project_id=? ORDER BY id DESC LIMIT ?",
+                (project_id, max(1, min(limit, 500))),
+            ).fetchall()
+        else:
+            rows = c.execute(
+                "SELECT * FROM funding_transactions ORDER BY id DESC LIMIT ?",
+                (max(1, min(limit, 500)),),
+            ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def ledger_trial_balance(project_id: Optional[int] = None) -> dict[str, Any]:
+    with connect() as c:
+        if project_id is not None:
+            rows = c.execute(
+                "SELECT account_code, currency, direction, SUM(amount) total FROM ledger_entries "
+                "WHERE project_id=? GROUP BY account_code, currency, direction ORDER BY currency, account_code",
+                (project_id,),
+            ).fetchall()
+            totals = c.execute(
+                "SELECT currency, direction, SUM(amount) total FROM ledger_entries WHERE project_id=? GROUP BY currency, direction",
+                (project_id,),
+            ).fetchall()
+        else:
+            rows = c.execute(
+                "SELECT account_code, currency, direction, SUM(amount) total FROM ledger_entries "
+                "GROUP BY account_code, currency, direction ORDER BY currency, account_code"
+            ).fetchall()
+            totals = c.execute(
+                "SELECT currency, direction, SUM(amount) total FROM ledger_entries GROUP BY currency, direction"
+            ).fetchall()
+
+    balance_check: dict[str, dict[str, float]] = {}
+    for t in totals:
+        balance_check.setdefault(t["currency"], {"debit": 0.0, "credit": 0.0})[t["direction"]] = round(
+            float(t["total"]), 4
+        )
+    balanced = all(
+        abs(v["debit"] - v["credit"]) < 1e-3 for v in balance_check.values()
+    )
+    return {
+        "balanced": balanced,
+        "currency_totals": balance_check,
+        "accounts": [dict(r) for r in rows],
+    }
+
+
+def export_ledger_csv(project_id: Optional[int] = None) -> str:
+    """Exports the complete double-entry ledger as a standard accounting CSV."""
+    with connect() as c:
+        if project_id is not None:
+            rows = c.execute(
+                "SELECT id, journal_id, project_id, account_code, direction, amount, currency, "
+                "description, reference, stellar_tx_hash, reversal_of_journal_id, created_at "
+                "FROM ledger_entries WHERE project_id=? ORDER BY id ASC",
+                (project_id,),
+            ).fetchall()
+        else:
+            rows = c.execute(
+                "SELECT id, journal_id, project_id, account_code, direction, amount, currency, "
+                "description, reference, stellar_tx_hash, reversal_of_journal_id, created_at "
+                "FROM ledger_entries ORDER BY id ASC"
+            ).fetchall()
+    out = io.StringIO()
+    fields = [
+        "id",
+        "journal_id",
+        "project_id",
+        "account_code",
+        "direction",
+        "amount",
+        "currency",
+        "description",
+        "reference",
+        "stellar_tx_hash",
+        "reversal_of_journal_id",
+        "created_at",
+    ]
+    w = csv.DictWriter(out, fieldnames=fields)
+    w.writeheader()
+    for r in rows:
+        w.writerow(dict(r))
+    return out.getvalue()
+
+
