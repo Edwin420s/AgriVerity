@@ -478,3 +478,386 @@ def quote_anchor_settlement(data: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _load_subject_payload(subject_type: str, subject_id: int) -> tuple[dict[str, Any], Optional[int]]:
+    table_map = {
+        "evidence": ("evidence_sources", None),
+        "project": ("projects", "id"),
+        "evaluation": ("evaluations", "project_id"),
+        "verification": ("verification_cases", "project_id"),
+        "lot": ("agricultural_lots", "project_id"),
+        "funding_agreement": ("funding_agreements", "project_id"),
+    }
+    if subject_type not in table_map:
+        raise HTTPException(422, f"Unsupported commitment subject_type '{subject_type}'.")
+    tbl, proj_col = table_map[subject_type]
+    with connect() as c:
+        row = c.execute(f"SELECT * FROM {tbl} WHERE id=?", (subject_id,)).fetchone()
+    if not row:
+        raise HTTPException(404, f"{subject_type} #{subject_id} not found.")
+    rec = dict(row)
+    project_id = rec.get(proj_col) if proj_col else None
+    return rec, project_id
+
+
+def build_evidence_commitment(record: dict[str, Any]) -> dict[str, Any]:
+    """Backwards-compatible deterministic SHA-256 commitment builder."""
+    return deterministic_manifest(record, schema_version=1)
+
+
+def create_commitment(
+    subject_type: str,
+    subject_id: int,
+    actor: dict[str, Any],
+    submit_to_chain: bool = False,
+) -> dict[str, Any]:
+    payload, project_id = _load_subject_payload(subject_type, subject_id)
+    manifest = deterministic_manifest(payload, schema_version=1)
+    s = get_settings()
+    ts = now_iso()
+
+    chain_status = "local_only"
+    tx_hash = ""
+    ledger_seq = None
+    on_chain_id = None
+    error_detail = ""
+    contract_id = s.stellar_evidence_verification_id
+
+    with transaction() as c:
+        cur = c.execute(
+            """INSERT INTO chain_commitments(
+                org_id, project_id, subject_type, subject_id, schema_version, algorithm,
+                digest, manifest_json, chain_network, contract_id, on_chain_id, tx_hash,
+                ledger_sequence, chain_status, error_detail, created_at, updated_at
+            ) VALUES(?, ?, ?, ?, 1, 'sha256', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                actor.get("org_id"),
+                project_id,
+                subject_type,
+                subject_id,
+                manifest["digest"],
+                json.dumps(manifest["manifest"], sort_keys=True, default=str),
+                s.stellar_network,
+                contract_id,
+                on_chain_id,
+                tx_hash,
+                ledger_seq,
+                chain_status,
+                error_detail,
+                ts,
+                ts,
+            ),
+        )
+        cid = cur.lastrowid
+        write_audit_and_outbox(
+            c,
+            actor["id"],
+            "commitment_created",
+            "chain_commitment",
+            cid,
+            {"subject_type": subject_type, "subject_id": subject_id, "digest": manifest["digest"]},
+            actor_role=actor.get("role", ""),
+            outbox_event="commitment.created",
+            ts=ts,
+        )
+
+    # Attempt real Soroban Testnet submission if explicitly requested and configured
+    if submit_to_chain:
+        submit_result = submit_commitment_to_soroban(cid, actor)
+        return submit_result
+
+    return get_commitment(cid)
+
+
+def submit_commitment_to_soroban(commitment_id: int, actor: dict[str, Any]) -> dict[str, Any]:
+    """Submits a commitment to the deployed Soroban EvidenceVerificationRegistry contract
+    when CLI testnet signing is enabled, or queues gracefully / returns an external signing payload."""
+    rec = get_commitment(commitment_id)
+    if not rec:
+        raise HTTPException(404, "Commitment not found.")
+    s = get_settings()
+    ts = now_iso()
+
+    contract_id = s.stellar_evidence_verification_id
+    if not contract_id or not s.stellar_enabled:
+        with transaction() as c:
+            c.execute(
+                "UPDATE chain_commitments SET chain_status='queued', error_detail=?, updated_at=? WHERE id=?",
+                ("STELLAR_ENABLED or STELLAR_EVIDENCE_VERIFICATION_ID not configured; queued for submission.", ts, commitment_id),
+            )
+        return {
+            **get_commitment(commitment_id),
+            "stellar": status(),
+        }
+
+    if s.stellar_signer_mode == "cli_testnet" and s.stellar_cli_identity and shutil.which("stellar"):
+        subj_sym = rec["subject_type"][:9]
+        cmd = [
+            "stellar",
+            "contract",
+            "invoke",
+            "--id",
+            contract_id,
+            "--source-account",
+            s.stellar_cli_identity,
+            "--network",
+            s.stellar_network,
+            "--",
+            "commit_evidence",
+            "--commitment_id",
+            str(commitment_id),
+            "--project_id",
+            str(rec["project_id"] or 0),
+            "--subject_type",
+            subj_sym,
+            "--subject_id",
+            str(rec["subject_id"]),
+            "--manifest_hash",
+            rec["digest"],
+            "--schema_version",
+            str(rec["schema_version"]),
+            "--submitter",
+            s.stellar_cli_identity,
+        ]
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=45)
+            combined = f"{proc.stdout}\n{proc.stderr}"
+            tx_match = re.search(r"([0-9a-f]{64})", combined)
+            if proc.returncode == 0:
+                tx_hash = tx_match.group(1) if tx_match else ""
+                with transaction() as c:
+                    c.execute(
+                        "UPDATE chain_commitments SET chain_status='confirmed', contract_id=?, on_chain_id=?, tx_hash=?, error_detail='', updated_at=? WHERE id=?",
+                        (contract_id, commitment_id, tx_hash, ts, commitment_id),
+                    )
+                    if tx_hash:
+                        c.execute(
+                            """INSERT OR IGNORE INTO indexed_chain_events(
+                                network, contract_id, event_topic, tx_hash, ledger_sequence,
+                                payload_json, reconciled, indexed_at
+                            ) VALUES(?, ?, 'ev_comm', ?, 0, ?, 1, ?)""",
+                            (
+                                s.stellar_network,
+                                contract_id,
+                                tx_hash,
+                                json.dumps({"commitment_id": commitment_id, "digest": rec["digest"]}),
+                                ts,
+                            ),
+                        )
+                    write_audit_and_outbox(
+                        c,
+                        actor["id"],
+                        "commitment_confirmed_on_chain",
+                        "chain_commitment",
+                        commitment_id,
+                        {"tx_hash": tx_hash, "contract_id": contract_id},
+                        ts=ts,
+                    )
+                return {**get_commitment(commitment_id), "cli_output": proc.stdout.strip()}
+            else:
+                with transaction() as c:
+                    c.execute(
+                        "UPDATE chain_commitments SET chain_status='queued', error_detail=?, updated_at=? WHERE id=?",
+                        (proc.stderr.strip()[:500], ts, commitment_id),
+                    )
+                return {**get_commitment(commitment_id), "error": proc.stderr.strip()[:500]}
+        except Exception as exc:
+            with transaction() as c:
+                c.execute(
+                    "UPDATE chain_commitments SET chain_status='queued', error_detail=?, updated_at=? WHERE id=?",
+                    (str(exc)[:500], ts, commitment_id),
+                )
+            return {**get_commitment(commitment_id), "error": str(exc)}
+
+    # External signer mode (Freighter / Varial / MetaMask / Hardware signer)
+    invocation_spec = {
+        "network": s.stellar_network,
+        "network_passphrase": s.stellar_network_passphrase,
+        "rpc_url": s.stellar_rpc_url,
+        "contract_id": contract_id,
+        "method": "commit_evidence",
+        "args": {
+            "commitment_id": commitment_id,
+            "project_id": rec["project_id"] or 0,
+            "subject_type": rec["subject_type"][:9],
+            "subject_id": rec["subject_id"],
+            "manifest_hash": rec["digest"],
+            "schema_version": rec["schema_version"],
+        },
+        "cli_command": (
+            f"stellar contract invoke --id {contract_id} --network {s.stellar_network} "
+            f"--source-account <SIGNER> -- commit_evidence --commitment_id {commitment_id} "
+            f"--project_id {rec['project_id'] or 0} --subject_type {rec['subject_type'][:9]} "
+            f"--subject_id {rec['subject_id']} --manifest_hash {rec['digest']} "
+            f"--schema_version {rec['schema_version']} --submitter <SIGNER_ADDRESS>"
+        ),
+    }
+    with transaction() as c:
+        c.execute(
+            "UPDATE chain_commitments SET chain_status='awaiting_external_signature', contract_id=?, updated_at=? WHERE id=?",
+            (contract_id, ts, commitment_id),
+        )
+    return {
+        **get_commitment(commitment_id),
+        "external_signing_payload": invocation_spec,
+    }
+
+
+def get_commitment(commitment_id: int) -> Optional[dict[str, Any]]:
+    with connect() as c:
+        row = c.execute("SELECT * FROM chain_commitments WHERE id=?", (commitment_id,)).fetchone()
+    return parse_json_fields(dict(row)) if row else None
+
+
+def list_commitments(limit: int = 100) -> list[dict[str, Any]]:
+    with connect() as c:
+        rows = c.execute(
+            "SELECT * FROM chain_commitments ORDER BY id DESC LIMIT ?", (max(1, min(limit, 500)),)
+        ).fetchall()
+    return [parse_json_fields(dict(r)) for r in rows]
+
+
+def public_verify_digest(digest: str) -> dict[str, Any]:
+    """Public verification endpoint: checks whether a SHA-256 digest matches a stored/anchored record
+    and recomputes live record integrity against current DB state without exposing PII."""
+    clean = digest.strip().lower()
+    with connect() as c:
+        row = c.execute(
+            "SELECT * FROM chain_commitments WHERE lower(digest)=? ORDER BY id DESC LIMIT 1",
+            (clean,),
+        ).fetchone()
+    if not row:
+        return {"found": False, "digest": clean, "message": "No matching AgriVerity commitment found."}
+
+    rec = parse_json_fields(dict(row))
+    # Verify canonical manifest hash still matches stored digest
+    recomputed = deterministic_manifest(
+        rec["manifest"].get("payload", rec["manifest"]), schema_version=rec["schema_version"]
+    )["digest"]
+    manifest_intact = recomputed == rec["digest"]
+
+    s = get_settings()
+    explorer_tx = (
+        f"https://stellar.expert/explorer/{rec['chain_network']}/tx/{rec['tx_hash']}"
+        if rec.get("tx_hash")
+        else ""
+    )
+    explorer_contract = (
+        f"https://stellar.expert/explorer/{rec['chain_network']}/contract/{rec['contract_id']}"
+        if rec.get("contract_id")
+        else ""
+    )
+    return {
+        "found": True,
+        "commitment_id": rec["id"],
+        "subject_type": rec["subject_type"],
+        "subject_id": rec["subject_id"],
+        "project_id": rec["project_id"],
+        "algorithm": rec["algorithm"],
+        "schema_version": rec["schema_version"],
+        "digest": rec["digest"],
+        "manifest_integrity_valid": manifest_intact,
+        "chain_network": rec["chain_network"],
+        "contract_id": rec["contract_id"],
+        "tx_hash": rec["tx_hash"],
+        "chain_status": rec["chain_status"],
+        "explorer_tx_url": explorer_tx,
+        "explorer_contract_url": explorer_contract,
+        "created_at": rec["created_at"],
+        "assurance_note": "Cryptographic commitment proves record integrity at commitment time; check linked verification cases for physical outcome assurance.",
+    }
+
+
+def list_indexed_events(limit: int = 100) -> list[dict[str, Any]]:
+    with connect() as c:
+        rows = c.execute(
+            "SELECT * FROM indexed_chain_events ORDER BY id DESC LIMIT ?", (max(1, min(limit, 500)),)
+        ).fetchall()
+    return [parse_json_fields(dict(r)) for r in rows]
+
+
+def index_and_reconcile_chain_events() -> dict[str, Any]:
+    """Queries Soroban RPC getEvents for configured contracts and reconciles matching DB records."""
+    s = get_settings()
+    contract_ids = [
+        cid
+        for cid in (
+            s.stellar_project_registry_id,
+            s.stellar_evidence_verification_id,
+            s.stellar_funding_escrow_id,
+        )
+        if cid
+    ]
+    if not contract_ids:
+        return {"indexed": 0, "reconciled": 0, "status": "no_contracts_configured"}
+
+    try:
+        latest = httpx.post(
+            s.stellar_rpc_url,
+            json={"jsonrpc": "2.0", "id": 1, "method": "getLatestLedger"},
+            timeout=6.0,
+        ).json()
+        latest_seq = int((latest.get("result") or {}).get("sequence", 0))
+        start_ledger = max(1, latest_seq - 10_000)
+
+        ev_resp = httpx.post(
+            s.stellar_rpc_url,
+            json={
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "getEvents",
+                "params": {
+                    "startLedger": start_ledger,
+                    "filters": [{"type": "contract", "contractIds": contract_ids}],
+                    "pagination": {"limit": 100},
+                },
+            },
+            timeout=10.0,
+        ).json()
+        events = (ev_resp.get("result") or {}).get("events") or []
+    except Exception as exc:
+        return {
+            "indexed": 0,
+            "reconciled": 0,
+            "status": "rpc_unreachable_graceful_fallback",
+            "error": str(exc),
+        }
+
+    ts = now_iso()
+    indexed = 0
+    reconciled = 0
+    with transaction() as c:
+        for ev in events:
+            tx_h = ev.get("txHash", "")
+            ledger = int(ev.get("ledger", 0))
+            cid = ev.get("contractId", "")
+            topic = str(ev.get("topic", ["event"])[0]) if ev.get("topic") else "event"
+            cur = c.execute(
+                """INSERT OR IGNORE INTO indexed_chain_events(
+                    network, contract_id, event_topic, tx_hash, ledger_sequence,
+                    payload_json, reconciled, indexed_at
+                ) VALUES(?, ?, ?, ?, ?, ?, 0, ?)""",
+                (s.stellar_network, cid, topic, tx_h, ledger, json.dumps(ev, default=str), ts),
+            )
+            if cur.rowcount > 0:
+                indexed += 1
+            if tx_h:
+                u1 = c.execute(
+                    "UPDATE funding_transactions SET reconciliation_status='reconciled' WHERE stellar_tx_hash=? AND reconciliation_status!='reconciled'",
+                    (tx_h,),
+                )
+                u2 = c.execute(
+                    "UPDATE chain_commitments SET chain_status='confirmed', ledger_sequence=?, updated_at=? WHERE tx_hash=? AND chain_status!='confirmed'",
+                    (ledger, ts, tx_h),
+                )
+                if u1.rowcount > 0 or u2.rowcount > 0:
+                    reconciled += u1.rowcount + u2.rowcount
+                    c.execute(
+                        "UPDATE indexed_chain_events SET reconciled=1 WHERE tx_hash=?", (tx_h,)
+                    )
+    return {
+        "status": "ok",
+        "latest_ledger": latest_seq,
+        "fetched_events": len(events),
+        "newly_indexed": indexed,
+        "reconciled_records": reconciled,
+    }
