@@ -780,3 +780,259 @@ def insurance_claims_decide(
     return finance.decide_insurance_claim(claim_id, payload.model_dump(), user)
 
 
+# ── Stellar / Soroban Integration, Wallets, Anchors & Public Verification ─────
+
+@app.get("/api/integrations/stellar", tags=["Stellar & Soroban"])
+def stellar_status(check_rpc: bool = False, user=Depends(current_actor)):
+    return stellar.status(check_live_rpc=check_rpc)
+
+
+@app.get("/api/stellar/live-overview", tags=["Stellar & Soroban"])
+def stellar_live_overview(user=Depends(current_actor)):
+    return stellar.fetch_live_testnet_overview()
+
+
+@app.get("/api/stellar/accounts/{public_key}/balance", tags=["Stellar & Soroban"])
+def stellar_account_balance(public_key: str, user=Depends(current_actor)):
+    return stellar.check_account_balance(public_key)
+
+
+@app.get("/api/stellar/assets", tags=["Stellar & Soroban"])
+def stellar_assets(user=Depends(current_actor)):
+    return stellar.list_assets()
+
+
+@app.get("/api/stellar/anchors", tags=["Stellar & Soroban"])
+def stellar_anchors(user=Depends(current_actor)):
+    return stellar.list_anchors()
+
+
+@app.post("/api/stellar/anchors/quote", tags=["Stellar & Soroban"])
+def stellar_anchor_quote(payload: schemas.AnchorQuoteIn, user=Depends(current_actor)):
+    return stellar.quote_anchor_settlement(payload.model_dump())
+
+
+@app.get("/api/stellar/wallets", tags=["Stellar & Soroban"])
+def stellar_wallets_list(user=Depends(current_actor)):
+    return stellar.list_wallets()
+
+
+@app.post("/api/stellar/wallets", tags=["Stellar & Soroban"])
+def stellar_wallets_register(payload: schemas.StellarWalletIn, user=Depends(current_actor)):
+    return stellar.register_wallet(payload.model_dump(), user)
+
+
+@app.get("/api/stellar/commitments", tags=["Stellar & Soroban"])
+def stellar_commitments_list(limit: int = 100, user=Depends(current_actor)):
+    return stellar.list_commitments(limit=limit)
+
+
+@app.post("/api/stellar/commitments", tags=["Stellar & Soroban"])
+def stellar_commitments_create(
+    payload: schemas.CommitmentCreateIn, user=Depends(current_actor)
+):
+    return stellar.create_commitment(
+        payload.subject_type,
+        payload.subject_id,
+        user,
+        submit_to_chain=payload.submit_to_chain,
+    )
+
+
+@app.post("/api/stellar/commitments/{commitment_id}/submit", tags=["Stellar & Soroban"])
+def stellar_commitment_submit(commitment_id: int, user=Depends(current_actor)):
+    return stellar.submit_commitment_to_soroban(commitment_id, user)
+
+
+@app.get("/api/stellar/tx/{tx_hash}/verify", tags=["Stellar & Soroban"])
+def stellar_verify_tx(tx_hash: str):
+    return stellar.verify_transaction_on_chain(tx_hash)
+
+
+@app.get("/api/stellar/events", tags=["Stellar & Soroban"])
+def stellar_indexed_events(limit: int = 100, user=Depends(current_actor)):
+    return stellar.list_indexed_events(limit=limit)
+
+
+@app.post("/api/stellar/indexer/sync", tags=["Stellar & Soroban"])
+def stellar_indexer_sync(user=Depends(current_actor)):
+    return stellar.index_and_reconcile_chain_events()
+
+
+@app.get("/api/public/verify/{digest}", tags=["Public Verification Portal"])
+def public_verify(digest: str):
+    """Unauthenticated public verification endpoint: checks digest integrity without exposing PII."""
+    return stellar.public_verify_digest(digest)
+
+
+@app.get("/api/public/overview", tags=["Public Verification Portal"])
+def public_overview():
+    """Unauthenticated public transparency snapshot (strictly zero PII, read-only)."""
+    dash = analytics.dashboard_overview()
+    eco = analytics.ecosystem_learning_intelligence()
+    st = stellar.status(check_live_rpc=False)
+    evs = evidence.list_evidence(limit=20)
+    comms = stellar.list_commitments(limit=10)
+    projs = projects.list_projects(limit=10)
+    comms_list = reference.list_commodities()
+    geos_list = reference.list_geographies()
+    return {
+        "counts": {
+            "evidence": dash["counts"]["evidence"],
+            "loss_assessment": dash["counts"]["loss_assessment"],
+            "intervention": dash["counts"]["intervention"],
+            "project": dash["counts"]["project"],
+            "lot": dash["counts"]["lot"],
+            "commodities": len(comms_list),
+            "geographies": len(geos_list),
+            "verified_cases": dash["verification_breakdown"].get("approved", 0),
+            "confirmed_commitments": dash["confirmed_chain_commitments"],
+        },
+        "escrow_summary": dash["escrow_summary"],
+        "ledger_balanced": dash["ledger_balanced"],
+        "hotspots": eco["hotspots"],
+        "evidence_coverage_by_stage": eco["evidence_coverage_by_stage"],
+        "public_projects": [
+            {
+                "id": p["id"],
+                "name": p["name"],
+                "commodity": p["commodity"],
+                "country": p["country"],
+                "region": p["region"],
+                "status": p["status"],
+                "budget": p["budget"],
+                "currency": p["currency"],
+                "baseline_loss_pct": p["baseline_loss_pct"],
+                "target_loss_pct": p["target_loss_pct"],
+                "milestone_count": len(p.get("milestones", [])),
+            }
+            for p in projs
+        ],
+        "stellar": {
+            "network": st["network"],
+            "deployed_contracts_count": st["deployed_contracts_count"],
+            "contracts": st["contracts"],
+            "explorer_base": st["explorer_base"],
+        },
+        "public_evidence": [
+            {
+                "id": e["id"],
+                "title": e["title"],
+                "source_org": e["source_org"],
+                "publication_date": e["publication_date"],
+                "country": e["country"],
+                "commodity": e["commodity"],
+                "stage": e["stage"],
+                "evidence_class": e["evidence_class"],
+                "findings_summary": e["findings_summary"],
+                "limitations": e["limitations"],
+                "counter_evidence": e["counter_evidence"],
+                "licence": e["licence"],
+                "doi_or_url": e["doi_or_url"],
+            }
+            for e in evs
+        ],
+        "public_commitments": [
+            {
+                "id": cm["id"],
+                "subject_type": cm["subject_type"],
+                "subject_id": cm["subject_id"],
+                "digest": cm["digest"],
+                "chain_network": cm["chain_network"],
+                "contract_id": cm["contract_id"],
+                "tx_hash": cm["tx_hash"],
+                "chain_status": cm["chain_status"],
+                "created_at": cm["created_at"],
+            }
+            for cm in comms
+        ],
+    }
+
+
+@app.get("/api/public/organisations", tags=["Public Verification Portal"])
+def public_organisations():
+    """Public list of registered organisations for account sign-up selection."""
+    return [
+        {"id": o["id"], "name": o["name"], "org_type": o["org_type"], "country": o["country"]}
+        for o in identity.list_organisations()
+    ]
+
+
+# ── Offline Sync & Conflict Resolution ────────────────────────────────────────
+
+@app.post("/api/sync/batch", tags=["Offline Sync"])
+def sync_batch(payload: schemas.OfflineSyncBatchIn, user=Depends(current_actor)):
+    return offline_sync.sync_offline_batch(
+        payload.device_id, [op.model_dump() for op in payload.operations], user
+    )
+
+
+@app.get("/api/sync/conflicts", tags=["Offline Sync"])
+def sync_conflicts_list(status: str = "", user=Depends(current_actor)):
+    return offline_sync.list_conflicts(status=status)
+
+
+@app.post("/api/sync/conflicts/{conflict_id}/resolve", tags=["Offline Sync"])
+def sync_conflict_resolve(
+    conflict_id: int, payload: schemas.ConflictResolveIn, user=Depends(current_actor)
+):
+    return offline_sync.resolve_conflict(conflict_id, payload.resolution, payload.notes, user)
+
+
+# ── AI Research & Decision Support Assistant ──────────────────────────────────
+
+@app.post("/api/ai/query", tags=["AI Decision Support"])
+def ai_query(payload: schemas.AiQueryIn, user=Depends(current_actor)):
+    return ai_assistant.query_research_assistant(
+        payload.question,
+        commodity=payload.commodity,
+        stage=payload.stage,
+        country=payload.country,
+    )
+
+
+@app.get("/api/ai/anomalies", tags=["AI Decision Support"])
+def ai_anomalies(user=Depends(current_actor)):
+    return ai_assistant.detect_data_anomalies()
+
+
+# ── Audit Trail & Transactional Outbox ────────────────────────────────────────
+
+@app.get("/api/audit", tags=["Governance & Audit"])
+def audit_list(limit: int = 100, user=Depends(current_actor)):
+    return common.list_audit_log(limit=limit)
+
+
+@app.get("/api/outbox", tags=["Governance & Audit"])
+def outbox_list(limit: int = 100, user=Depends(current_actor)):
+    return common.list_outbox_events(limit=limit)
+
+
+@app.post("/api/outbox/process", tags=["Governance & Audit"])
+def outbox_process(limit: int = 50, user=Depends(current_actor)):
+    return webhooks_and_ops.process_outbox_events(limit=limit, actor=user)
+
+
+@app.get("/api/webhooks", tags=["Governance & Audit"])
+def webhooks_list(user=Depends(current_actor)):
+    return webhooks_and_ops.list_webhooks()
+
+
+@app.post("/api/webhooks", tags=["Governance & Audit"])
+def webhooks_create(payload: schemas.WebhookIn, user=Depends(current_actor)):
+    return webhooks_and_ops.create_webhook(payload.model_dump(), user)
+
+
+@app.delete("/api/webhooks/{webhook_id}", tags=["Governance & Audit"])
+def webhooks_delete(webhook_id: int, user=Depends(current_actor)):
+    return webhooks_and_ops.delete_webhook(webhook_id, user)
+
+
+@app.get("/api/admin/backups", tags=["Governance & Audit"])
+def backups_list(user=Depends(current_actor)):
+    return webhooks_and_ops.list_database_backups()
+
+
+@app.post("/api/admin/backups", tags=["Governance & Audit"])
+def backups_create(user=Depends(require_roles("admin"))):
+    return webhooks_and_ops.create_database_backup(user)
