@@ -2291,4 +2291,401 @@
     });
   }
 
+  // ── VIEW 6: HARVEST BATCH TRACKING ──────────────────────────────────────────
+  async function renderLots() {
+    const [lots, projs] = await Promise.all([api("/api/lots"), api("/api/projects")]);
+    const canWrite = isWriteAllowed(["admin", "project_manager", "field_officer"]);
+
+    $("#app-root").innerHTML = `
+      <div class="page-head">
+        <div><h1>Harvest Batch &amp; Bag Tracking</h1><p>Follow harvested crop batches from farm hub to warehouse to buyer, print scannable QR bag/crate passports, and exchange partner traceability files.</p></div>
+        ${canWrite ? `<button class="btn primary" id="btn-new-lot">＋ Register Harvest Batch</button>` : ""}
+      </div>
+      ${lots.map((l) => `
+        <div class="panel">
+          <div class="panel-head">
+            <div><h2>Batch ${esc(l.code)} — ${esc(l.commodity)} ${esc(l.variety)}</h2>
+              <div class="small muted">Origin: ${esc(l.origin)} · Location: <b>${esc(l.current_location)}</b> · Weight: <b>${Number(l.current_quantity).toLocaleString()} / ${Number(l.quantity).toLocaleString()} ${esc(l.unit)}</b> · Grade: ${esc(l.quality_grade)}</div>
+            </div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap">
+              ${canWrite ? `<button class="btn sm primary" data-lot-ev="${l.id}">＋ Log Handover</button><button class="btn sm" data-lot-imp="${l.id}">⬆ Partner Import</button>` : ""}
+              <button class="btn sm blue" data-lot-epcis="${l.id}">⬇ Export Trace File</button>
+              <button class="btn sm" data-lot-qr="${l.id}">⊞ Print QR Tag</button>
+            </div>
+          </div>
+          <div class="table-wrap"><table>
+            <thead><tr><th>When</th><th>Event</th><th>Step</th><th>Location</th><th>Weight</th><th>Recorded By &amp; Notes</th></tr></thead>
+            <tbody>
+              ${(l.events || []).map((ev) => `<tr>
+                <td class="small">${fmtDate(ev.occurred_at)}</td>
+                <td>${statusPill(ev.event_type)}</td>
+                <td class="small muted">${esc(humanLabel((ev.epcis_biz_step || "").split(":").pop()))}</td>
+                <td>${esc(ev.location)}</td>
+                <td>${ev.quantity ?? "—"} ${esc(ev.unit)}</td>
+                <td class="small"><b>${esc(ev.actor)}</b>: ${esc(ev.notes)}</td>
+              </tr>`).join("")}
+            </tbody>
+          </table></div>
+        </div>`).join("") || `<div class="panel empty">No harvest batches registered yet.</div>`}
+    `;
+
+    if ($("#btn-new-lot")) {
+      $("#btn-new-lot").onclick = () => {
+        openModal("Register Harvest Batch", `<form id="lot-form" class="form-grid">
+          <label class="full">Linked Programme (Optional)<select name="project_id"><option value="">Standalone Batch</option>${projs.map((p) => `<option value="${p.id}">#${p.id} — ${esc(p.name)}</option>`).join("")}</select></label>
+          <label>Batch Code *<input name="code" required placeholder="LOT-KE-2026-009" /></label>
+          <label>Crop / Commodity *<input name="commodity" required placeholder="Maize, Irish Potatoes…" /></label>
+          <label>Variety<input name="variety" placeholder="H614D, Shangi…" /></label>
+          <label>Starting Weight *<input name="quantity" type="number" step="any" required value="5000" /></label>
+          <label>Unit<input name="unit" value="kg" /></label>
+          <label>Origin Hub<input name="origin" placeholder="Molo Cooperative, Nakuru" /></label>
+          <label>Owner / Custodian<input name="owner" value="${esc(STATE.user.organisation_name)}" /></label>
+          <label>Quality Grade<input name="quality_grade" value="Grade A" /></label>
+          <div class="full actions"><button class="btn primary" type="submit">Register Batch</button></div>
+        </form>`);
+        $("#lot-form").onsubmit = async (e) => {
+          e.preventDefault();
+          const d = Object.fromEntries(new FormData(e.target).entries());
+          d.project_id = d.project_id === "" ? null : Number(d.project_id);
+          d.quantity = Number(d.quantity);
+          await api("/api/lots", { method: "POST", body: JSON.stringify(d) });
+          closeModal(); toast("Harvest batch registered"); refreshBadges(); renderLots();
+        };
+      };
+    }
+    document.querySelectorAll("[data-lot-ev]").forEach((b) => {
+      b.onclick = () => {
+        const lid = Number(b.dataset.lotEv);
+        openModal(`Log Supply-Chain Event — Batch #${lid}`, `<form id="lev-form" class="form-grid">
+          <label>Event Type *<select name="event_type">
+            ${["harvest_completed","lot_received","weight_recorded","quality_inspected","lot_divided","lot_combined","storage_started","storage_ended","shipment_dispatched","shipment_received","loss_recorded","intervention_applied","final_sale_recorded"].map((t) => `<option value="${t}">${esc(humanLabel(t))}</option>`).join("")}
+          </select></label>
+          <label>Location<input name="location" placeholder="Nakuru Grain Warehouse Bay 2" /></label>
+          <label>Weight / Quantity (optional)<input name="quantity" type="number" step="any" /></label>
+          <label>Unit<input name="unit" value="kg" /></label>
+          <label class="full">Notes<textarea name="notes"></textarea></label>
+          <div class="full actions"><button class="btn primary" type="submit">Record Event</button></div>
+        </form>`);
+        $("#lev-form").onsubmit = async (e) => {
+          e.preventDefault();
+          const d = Object.fromEntries(new FormData(e.target).entries());
+          d.quantity = d.quantity === "" ? null : Number(d.quantity);
+          await api(`/api/lots/${lid}/events`, { method: "POST", body: JSON.stringify(d) });
+          closeModal(); toast("Supply-chain handover recorded"); renderLots();
+        };
+      };
+    });
+    document.querySelectorAll("[data-lot-imp]").forEach((b) => {
+      b.onclick = () => {
+        const lid = Number(b.dataset.lotImp);
+        const sample = JSON.stringify({
+          type: "EPCISDocument",
+          schemaVersion: "2.0",
+          epcisBody: { eventList: [{ type: "ObjectEvent", eventTime: new Date().toISOString(), bizStep: "urn:epcglobal:cbv:bizstep:receiving", readPoint: { id: "urn:agriverity:location:Nairobi_Packhouse_Bay_4" }, quantityList: [{ quantity: 4850, uom: "kg" }], "agriverity:eventType": "shipment_received", "agriverity:notes": "Received at partner wholesale packhouse" }] },
+        }, null, 2);
+        openModal(`Import Partner Traceability File — Batch #${lid}`, `<form id="epcis-imp-form" class="form-grid">
+          <p class="full small muted" style="margin:0">Paste a standards-compliant partner supply-chain event package to append verified handovers directly to this batch.</p>
+          <label class="full">Partner Event Package<textarea name="doc" style="min-height:180px;font-family:monospace;font-size:12px">${esc(sample)}</textarea></label>
+          <div class="full actions"><button class="btn primary" type="submit">Import Handover Events</button></div>
+        </form>`);
+        $("#epcis-imp-form").onsubmit = async (e) => {
+          e.preventDefault();
+          try {
+            const doc = JSON.parse(new FormData(e.target).get("doc"));
+            const res = await api(`/api/lots/${lid}/epcis`, { method: "POST", body: JSON.stringify({ epcis_document: doc }) });
+            closeModal(); toast(`Imported ${res.imported_events} partner handover event(s)`); renderLots();
+          } catch (err) { toast(err.message, "error"); }
+        };
+      };
+    });
+    document.querySelectorAll("[data-lot-epcis]").forEach((b) => {
+      b.onclick = async () => {
+        const doc = await api(`/api/lots/${b.dataset.lotEpcis}/epcis`);
+        openModal("Exportable Supply-Chain Traceability File", `
+          <p class="small muted">Industry-standard traceability export ready to share with food buyers, export inspectors, or partner warehouses.</p>
+          <pre class="code-box">${esc(JSON.stringify(doc, null, 2))}</pre>
+        `);
+      };
+    });
+    document.querySelectorAll("[data-lot-qr]").forEach((b) => {
+      b.onclick = () => {
+        const lot = lots.find((x) => x.id === Number(b.dataset.lotQr));
+        openModal(`Printable Harvest Batch Passport — ${lot.code}`, `
+          ${AVCharts.svgLotQrCard(lot)}
+          <div class="actions"><button class="btn primary" onclick="window.print()">🖨 Print Bag / Crate Tag</button></div>
+        `);
+      };
+    });
+  }
+
+  // ── VIEW 7: STORAGE SENSORS & LAB CHECKS ────────────────────────────────────
+  async function renderObservations() {
+    const [obs, devs, projs, lots] = await Promise.all([
+      api("/api/observations"),
+      api("/api/sensors"),
+      api("/api/projects"),
+      api("/api/lots"),
+    ]);
+    const canWrite = isWriteAllowed(["admin", "project_manager", "field_officer", "analyst"]);
+    const canReview = isWriteAllowed(["admin", "reviewer", "project_manager", "analyst"]);
+
+    $("#app-root").innerHTML = `
+      <div class="page-head">
+        <div><h1>Storage Sensors &amp; Lab Checks</h1><p>Monitor grain moisture, cold-room temperature, and laboratory safety tests with automatic unit conversion and instant out-of-range alerts.</p></div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          ${canWrite ? `<button class="btn" id="btn-st-push">📡 Log Sensor Reading</button>` : ""}
+          <button class="btn" id="btn-st-feed">Export Sensor Feed</button>
+          ${canWrite ? `<button class="btn" id="btn-new-dev">＋ Add Sensor / Meter</button><button class="btn primary" id="btn-new-obs">＋ Record Check</button>` : ""}
+        </div>
+      </div>
+
+      <div class="panel">
+        <h2>Registered Sensors &amp; Lab Instruments (${devs.length})</h2>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Device ID</th><th>Instrument &amp; Type</th><th>Measures</th><th>Safe Range</th><th>Calibration Certificate</th><th>Location</th></tr></thead>
+          <tbody>
+            ${devs.map((d) => `<tr>
+              <td class="mono">${esc(d.device_uid)}</td>
+              <td><b>${esc(d.name)}</b> <span class="pill gray">${esc(humanLabel(d.device_type))}</span></td>
+              <td>${esc(humanLabel(d.observed_property))} (${esc(d.unit)})</td>
+              <td>${d.min_valid_value ?? "—"} to ${d.max_valid_value ?? "—"}</td>
+              <td class="small">${esc(d.calibration_ref || "—")}</td>
+              <td>${esc(d.location)}</td>
+            </tr>`).join("") || `<tr><td colspan="6" class="empty">No instruments registered yet.</td></tr>`}
+          </tbody>
+        </table></div>
+      </div>
+
+      <div class="panel">
+        <h2>Recorded Readings &amp; Alerts (${obs.length})</h2>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Batch / Location</th><th>Property</th><th>Recorded Value</th><th>Standardised</th><th>Method &amp; Calibration</th><th>Status</th><th>Action</th></tr></thead>
+          <tbody>
+            ${obs.map((o) => `<tr>
+              <td><b>${esc(o.subject)}</b><div class="small muted">${esc(o.location)} · ${fmtDate(o.observed_at)}</div></td>
+              <td>${esc(humanLabel(o.property))}</td>
+              <td><b>${o.value} ${esc(o.unit)}</b></td>
+              <td>${o.normalized_value} ${esc(o.normalized_unit)}</td>
+              <td class="small">${esc(humanLabel(o.method))} · ${esc(o.calibration_ref || "—")}</td>
+              <td>${statusPill(o.quality_status)}${o.anomaly_reason ? `<div class="small" style="color:var(--red)">${esc(o.anomaly_reason)}</div>` : ""}</td>
+              <td style="white-space:nowrap">${canReview && o.quality_status === "flagged_anomaly" ? `<button class="btn sm" data-rev-obs="${o.id}">Review Alert</button>` : `<span class="small muted">—</span>`}</td>
+            </tr>`).join("") || `<tr><td colspan="7" class="empty">No readings recorded yet.</td></tr>`}
+          </tbody>
+        </table></div>
+      </div>
+    `;
+    document.querySelectorAll("[data-rev-obs]").forEach((b) => {
+      b.onclick = () => {
+        const oid = Number(b.dataset.revObs);
+        openModal(`Review Flagged Reading #${oid}`, `<form id="obs-rev-form" class="form-grid">
+          <label class="full">Updated Status<select name="quality_status">
+            <option value="valid">Mark Normal (Verified After Recalibration)</option>
+            <option value="rejected">Reject Faulty Probe Reading</option>
+            <option value="flagged_anomaly">Keep Flagged for Follow-Up</option>
+          </select></label>
+          <label class="full">Investigation Notes<textarea name="notes" placeholder="e.g., Probe cable loosened during bin check; re-tested at 12.5% moisture."></textarea></label>
+          <div class="full actions"><button class="btn primary" type="submit">Save Review</button></div>
+        </form>`);
+        $("#obs-rev-form").onsubmit = async (e) => {
+          e.preventDefault();
+          try {
+            await api(`/api/observations/${oid}/review`, { method: "PATCH", body: JSON.stringify(Object.fromEntries(new FormData(e.target).entries())) });
+            closeModal(); toast("Sensor alert review saved"); renderObservations();
+          } catch (err) { toast(err.message, "error"); }
+        };
+      };
+    });
+    if ($("#btn-st-push")) {
+      $("#btn-st-push").onclick = () => {
+        if (!devs.length) { toast("Register a sensor or meter first", "error"); return; }
+        openModal("Log Connected Sensor Reading", `<form id="st-push-form" class="form-grid">
+          <label>Sensor / Instrument<select name="device_uid">${devs.map((d) => `<option value="${esc(d.device_uid)}">${esc(d.device_uid)} — ${esc(d.name)} (${esc(humanLabel(d.observed_property))})</option>`).join("")}</select></label>
+          <label>Measured Value *<input name="result" type="number" step="any" required value="12.6" /></label>
+          <div class="full actions"><button class="btn primary" type="submit">Save Reading</button></div>
+        </form>`);
+        $("#st-push-form").onsubmit = async (e) => {
+          e.preventDefault();
+          const d = Object.fromEntries(new FormData(e.target).entries());
+          d.result = Number(d.result);
+          const res = await api("/api/sensorthings/v2.0/Observations", { method: "POST", body: JSON.stringify(d) });
+          closeModal();
+          toast(res.anomaly_reason ? `OUT-OF-RANGE ALERT: ${res.anomaly_reason}` : `Saved (${humanLabel(res.quality_status)}): ${res.normalized_value} ${res.normalized_unit}`, res.anomaly_reason ? "error" : "success");
+          refreshBadges(); renderObservations();
+        };
+      };
+    }
+    $("#btn-st-feed").onclick = async () => {
+      const feed = await api("/api/sensorthings/v2.0");
+      openModal("Standardised Sensor Telemetry Feed", `
+        <p class="small muted">Structured live telemetry export compatible with external agricultural sensor networks and research tools.</p>
+        <pre class="code-box">${esc(JSON.stringify(feed, null, 2))}</pre>
+      `);
+    };
+    if ($("#btn-new-dev")) {
+      $("#btn-new-dev").onclick = () => {
+        openModal("Register Sensor or Lab Instrument", `<form id="dev-form" class="form-grid">
+          <label>Linked Programme (Optional)<select name="project_id"><option value="">General Facility</option>${projs.map((p) => `<option value="${p.id}">#${p.id} — ${esc(p.name)}</option>`).join("")}</select></label>
+          <label>Linked Harvest Batch (Optional)<select name="lot_id"><option value="">Any Batch</option>${lots.map((l) => `<option value="${l.id}">${esc(l.code)} — ${esc(l.commodity)}</option>`).join("")}</select></label>
+          <label>Device ID *<input name="device_uid" required placeholder="SENS-NK-09" /></label>
+          <label>Instrument Name *<input name="name" required placeholder="Silo Grain Moisture Probe" /></label>
+          <label>Type<select name="device_type"><option value="iot_sensor">Connected Sensor</option><option value="laboratory_instrument">Lab Instrument</option><option value="manual">Manual Field Meter</option></select></label>
+          <label>Measured Property *<input name="observed_property" required value="moisture_content" /></label>
+          <label>Unit *<input name="unit" required value="%" /></label>
+          <label>Location<input name="location" placeholder="Nakuru Silo B" /></label>
+          <label>Safe Minimum<input name="min_valid_value" type="number" step="any" value="5" /></label>
+          <label>Safe Maximum<input name="max_valid_value" type="number" step="any" value="25" /></label>
+          <label class="full">Calibration Certificate Ref<input name="calibration_ref" placeholder="KEBS-CAL-2026-041" /></label>
+          <div class="full actions"><button class="btn primary" type="submit">Register Instrument</button></div>
+        </form>`);
+        $("#dev-form").onsubmit = async (e) => {
+          e.preventDefault();
+          const d = Object.fromEntries(new FormData(e.target).entries());
+          d.project_id = d.project_id === "" ? null : Number(d.project_id);
+          d.lot_id = d.lot_id === "" ? null : Number(d.lot_id);
+          d.min_valid_value = d.min_valid_value === "" ? null : Number(d.min_valid_value);
+          d.max_valid_value = d.max_valid_value === "" ? null : Number(d.max_valid_value);
+          await api("/api/sensors", { method: "POST", body: JSON.stringify(d) });
+          closeModal(); toast("Instrument registered"); renderObservations();
+        };
+      };
+    }
+    if ($("#btn-new-obs")) {
+      $("#btn-new-obs").onclick = () => {
+        openModal("Record Quality / Storage Check", `<form id="obs-form" class="form-grid">
+          <label>Linked Programme (Optional)<select name="project_id"><option value="">Standalone Check</option>${projs.map((p) => `<option value="${p.id}">#${p.id} — ${esc(p.name)}</option>`).join("")}</select></label>
+          <label>Linked Harvest Batch (Optional)<select name="lot_id"><option value="">General Site</option>${lots.map((l) => `<option value="${l.id}">${esc(l.code)} — ${esc(l.commodity)}</option>`).join("")}</select></label>
+          <label>Batch / Facility Checked *<input name="subject" required placeholder="Maize Batch #1 / Silo Bay B" /></label>
+          <label>Property *<input name="property" required placeholder="moisture_content, temperature, aflatoxin_ppb" /></label>
+          <label>Measured Value *<input name="value" type="number" step="any" required /></label>
+          <label>Unit *<input name="unit" required placeholder="%, C, F, kg, ppb" /></label>
+          <label>Method<select name="method"><option value="manual">Manual Field Check</option><option value="iot_sensor">Connected Sensor</option><option value="laboratory_instrument">Lab Test</option></select></label>
+          <label>Calibration Certificate<input name="calibration_ref" /></label>
+          <label>Location<input name="location" /></label>
+          <label>Margin of Error<input name="uncertainty" type="number" step="any" /></label>
+          <div class="full actions"><button class="btn primary" type="submit">Save Check</button></div>
+        </form>`);
+        $("#obs-form").onsubmit = async (e) => {
+          e.preventDefault();
+          const d = Object.fromEntries(new FormData(e.target).entries());
+          d.project_id = d.project_id === "" ? null : Number(d.project_id);
+          d.lot_id = d.lot_id === "" ? null : Number(d.lot_id);
+          d.value = Number(d.value);
+          d.uncertainty = d.uncertainty === "" ? null : Number(d.uncertainty);
+          if (!navigator.onLine || STATE.offlineSimulated) {
+            STATE.offlineQueue.push({ client_uuid: `obs-${Date.now()}-${Math.random().toString(36).slice(2,7)}`, entity_type: "observation", client_timestamp: new Date().toISOString(), payload: d });
+            saveQueue(); closeModal(); toast("Check saved offline — ready to sync once connected"); return;
+          }
+          const res = await api("/api/observations", { method: "POST", body: JSON.stringify(d) });
+          closeModal();
+          toast(res.anomaly_reason ? `Flagged alert: ${res.anomaly_reason}` : "Check saved & standardised", res.anomaly_reason ? "error" : "success");
+          refreshBadges(); renderObservations();
+        };
+      };
+    }
+  }
+
+  // ── VIEW 7B: CROPS & COLLECTION SITES CATALOG ───────────────────────────────
+  async function renderCatalog() {
+    const [comms, geos] = await Promise.all([api("/api/commodities"), api("/api/geographies")]);
+    const tab = STATE.subTabs.catalog || "commodities";
+    const canWrite = isWriteAllowed(["admin", "project_manager", "analyst"]);
+
+    $("#app-root").innerHTML = `
+      <div class="page-head">
+        <div><h1>Crops, Reference Prices &amp; Collection Sites</h1><p>Manage standard crop varieties, quality specifications, local market prices, and geographic aggregation hubs across your value chains.</p></div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          ${canWrite ? `<button class="btn" id="btn-new-geo">＋ Add Collection Site</button><button class="btn primary" id="btn-new-comm">＋ Add Crop / Commodity</button>` : ""}
+        </div>
+      </div>
+
+      <div class="seg-tabs">
+        <button class="${tab === "commodities" ? "active" : ""}" data-cat-tab="commodities">Crops &amp; Prices (${comms.length})</button>
+        <button class="${tab === "geographies" ? "active" : ""}" data-cat-tab="geographies">Collection Hubs &amp; Regions (${geos.length})</button>
+      </div>
+
+      ${tab === "commodities" ? `
+        <div class="panel">
+          <h2>Tracked Crops &amp; Market Reference Benchmarks</h2>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Crop</th><th>Category</th><th>Varieties</th><th>Reference Price</th><th>Perishability</th><th>Quality Attributes</th></tr></thead>
+            <tbody>${comms.map((cm) => `<tr>
+              <td><b>${esc(cm.name)}</b></td>
+              <td><span class="pill gray">${esc(humanLabel(cm.category))}</span></td>
+              <td class="small">${esc((cm.varieties || []).join(", ") || "—")}</td>
+              <td><b>$${fmtNum(cm.reference_price_usd_per_kg, 2)} / ${esc(cm.standard_unit)}</b></td>
+              <td>${statusPill(cm.perishability_class === "very_high" ? "limited" : cm.perishability_class === "high" ? "moderate" : "strong")}</td>
+              <td class="small muted">${esc((cm.quality_attributes || []).map(humanLabel).join(", ") || "—")}</td>
+            </tr>`).join("") || `<tr><td colspan="6" class="empty">No crops configured yet.</td></tr>`}</tbody>
+          </table></div>
+        </div>
+      ` : `
+        <div class="panel">
+          <h2>Collection Hubs, Regions &amp; Climate Zones</h2>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Site / Hub</th><th>Region &amp; Country</th><th>Climate Zone</th><th>GPS Coordinates</th></tr></thead>
+            <tbody>${geos.map((g) => `<tr>
+              <td><b>${esc(g.site_name || g.region || g.country)}</b></td>
+              <td>${esc(g.region ? `${g.region}, ${g.country}` : g.country)} ${g.iso_code ? `<span class="pill gray">${esc(g.iso_code)}</span>` : ""}</td>
+              <td class="small">${esc(g.climate_zone || "—")}</td>
+              <td class="mono small">${g.latitude != null && g.longitude != null ? `${g.latitude}, ${g.longitude}` : "—"}</td>
+            </tr>`).join("") || `<tr><td colspan="4" class="empty">No collection sites registered yet.</td></tr>`}</tbody>
+          </table></div>
+        </div>
+      `}
+    `;
+
+    document.querySelectorAll("[data-cat-tab]").forEach((b) => {
+      b.onclick = () => { STATE.subTabs.catalog = b.dataset.catTab; renderCatalog(); };
+    });
+    if ($("#btn-new-comm")) {
+      $("#btn-new-comm").onclick = () => {
+        openModal("Add Crop / Commodity Benchmark", `<form id="comm-form" class="form-grid">
+          <label>Crop Name *<input name="name" required placeholder="e.g., Sorghum, Mangoes, Coffee" /></label>
+          <label>Category<select name="category"><option value="grain">Grain</option><option value="legume">Legume</option><option value="tuber">Tuber</option><option value="vegetable">Vegetable</option><option value="fruit">Fruit</option><option value="cash_crop">Cash Crop</option></select></label>
+          <label>Varieties (comma-separated)<input name="varieties" placeholder="Gadam, Serena" /></label>
+          <label>Reference Market Price ($/kg)<input name="reference_price_usd_per_kg" type="number" step="0.01" value="0.50" /></label>
+          <label>Standard Unit<input name="standard_unit" value="kg" /></label>
+          <label>Perishability<select name="perishability_class"><option value="low">Low (Dry Grain/Legume)</option><option value="medium">Medium</option><option value="high">High (Tubers/Fruit)</option><option value="very_high">Very High (Fresh Horticulture)</option></select></label>
+          <label class="full">Key Quality Attributes (comma-separated)<input name="quality_attributes" placeholder="moisture_content, bruising_pct, aflatoxin_ppb" /></label>
+          <div class="full actions"><button class="btn primary" type="submit">Save Crop</button></div>
+        </form>`);
+        $("#comm-form").onsubmit = async (e) => {
+          e.preventDefault();
+          try {
+            const d = Object.fromEntries(new FormData(e.target).entries());
+            d.varieties = d.varieties.split(",").map((x) => x.trim()).filter(Boolean);
+            d.quality_attributes = d.quality_attributes.split(",").map((x) => x.trim()).filter(Boolean);
+            d.reference_price_usd_per_kg = Number(d.reference_price_usd_per_kg || 0);
+            await api("/api/commodities", { method: "POST", body: JSON.stringify(d) });
+            closeModal(); toast("Crop added to catalog"); STATE.subTabs.catalog = "commodities"; renderCatalog();
+          } catch (err) { toast(err.message, "error"); }
+        };
+      };
+    }
+    if ($("#btn-new-geo")) {
+      $("#btn-new-geo").onclick = () => {
+        openModal("Add Collection Site / Hub", `<form id="geo-form" class="form-grid">
+          <label>Country *<input name="country" required placeholder="Kenya, Uganda, Ghana…" /></label>
+          <label>Country Code<input name="iso_code" placeholder="KE, UG, GH" /></label>
+          <label>Region / County<input name="region" placeholder="Meru, Arusha, Ashanti…" /></label>
+          <label>Hub / Site Name<input name="site_name" placeholder="Meru Packhouse & Cold Hub" /></label>
+          <label>Climate Zone<input name="climate_zone" placeholder="Tropical Highland, Semi-Arid…" /></label>
+          <label>Latitude (Optional)<input name="latitude" type="number" step="any" placeholder="0.047" /></label>
+          <label>Longitude (Optional)<input name="longitude" type="number" step="any" placeholder="37.656" /></label>
+          <div class="full actions"><button class="btn primary" type="submit">Save Collection Site</button></div>
+        </form>`);
+        $("#geo-form").onsubmit = async (e) => {
+          e.preventDefault();
+          try {
+            const d = Object.fromEntries(new FormData(e.target).entries());
+            d.latitude = d.latitude === "" ? null : Number(d.latitude);
+            d.longitude = d.longitude === "" ? null : Number(d.longitude);
+            await api("/api/geographies", { method: "POST", body: JSON.stringify(d) });
+            closeModal(); toast("Collection site added"); STATE.subTabs.catalog = "geographies"; renderCatalog();
+          } catch (err) { toast(err.message, "error"); }
+        };
+      };
+    }
+  }
+
 })();
