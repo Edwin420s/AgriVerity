@@ -1465,4 +1465,308 @@
     </div>`;
   }
 
+  // ── VIEW 1: COMMAND CENTER OVERVIEW ─────────────────────────────────────────
+  async function renderOverview() {
+    const [d, eco, st] = await Promise.all([
+      api("/api/dashboard"),
+      api("/api/analytics/ecosystem"),
+      api("/api/integrations/stellar"),
+    ]);
+    STATE.stellarStatus = st;
+    const c = d.counts;
+    const escSum = d.escrow_summary || {};
+    const expBase = st.explorer_base || "https://stellar.expert/explorer/testnet";
+    const available = Math.max(0, Number(escSum.funded || 0) - Number(escSum.released || 0) - Number(escSum.refunded || 0));
+    const unfunded = Math.max(0, Number(escSum.committed || 0) - Number(escSum.funded || 0));
+
+    $("#app-root").innerHTML = `
+      ${roleBannerHtml(`
+        ${roleCfg().views.includes("projects") ? `<button class="btn-on-dark" id="btn-go-projects">Projects &amp; Milestones</button>` : ""}
+        <button class="btn-on-dark" onclick="window.print()">🖨 Print Executive Brief</button>
+        ${roleCfg().views.includes("finance") ? `<button class="btn-on-dark-solid" id="btn-go-finance">Funding &amp; Escrow →</button>` : (roleCfg().views.includes("stellar") ? `<button class="btn-on-dark-solid" id="btn-go-audit">Audit &amp; Receipts →</button>` : "")}
+      `)}
+
+      <div class="stats-grid">
+        <div class="stat"><small>Cited Research</small><strong>${c.evidence}</strong><div class="stat-sub">FAO · Ceres2030 · IFPRI · WRI</div></div>
+        <div class="stat"><small>Crop Loss Records</small><strong>${c.loss_assessment}</strong><div class="stat-sub">Weight, grade &amp; value distinct</div></div>
+        <div class="stat"><small>Programmes / Milestones</small><strong>${c.project} / ${c.milestone}</strong><div class="stat-sub">Version-locked targets</div></div>
+        <div class="stat"><small>Escrow Funded / Paid Out</small><strong>$${fmtNum(escSum.funded, 0)} / $${fmtNum(escSum.released, 0)}</strong><div class="stat-sub">${d.ledger_balanced ? "Books Balanced ✓" : "Check Books"}</div></div>
+      </div>
+
+      <div class="grid-2">
+        <div class="panel">
+          <div class="panel-head"><h2>Harvest-to-Market Loss Hotspots</h2>${roleCfg().views.includes("losses") ? `<button class="btn sm" onclick="window._nav('losses')">Full Loss Tracker →</button>` : ""}</div>
+          ${AVCharts.svgStageLossChart((eco.hotspots && eco.hotspots.stage_hotspots) || [])}
+          <p class="small muted" style="margin:10px 0 0">${esc(eco.hotspots.methodological_note)}</p>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head"><h2>Escrow Capital Allocation</h2>${roleCfg().views.includes("finance") ? `<button class="btn sm" onclick="window._nav('finance')">Funding Desk →</button>` : ""}</div>
+          ${AVCharts.svgDonutChart(
+            [
+              { label: "Paid Out (Verified Results)", value: escSum.released || 0, display: `$${fmtNum(escSum.released, 0)}`, color: "#146c43" },
+              { label: "Held in Escrow Vault", value: available, display: `$${fmtNum(available, 0)}`, color: "#1a56a8" },
+              { label: "Refunded to Co-Funders", value: escSum.refunded || 0, display: `$${fmtNum(escSum.refunded, 0)}`, color: "#c9851e" },
+              { label: "Committed Unfunded", value: unfunded, display: `$${fmtNum(unfunded, 0)}`, color: "#cbd6cc" },
+            ],
+            `$${fmtNum(escSum.funded, 0)}`,
+            "Funded Escrow"
+          )}
+          <div style="margin-top:14px;border-top:1px solid var(--line);padding-top:12px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap" class="small">
+            <div>Accounting Books: <b>${d.ledger_balanced ? "Balanced (Debits = Credits) ✓" : "Needs Review"}</b> · Verified Reviews: <b>${d.verification_breakdown.approved || 0}</b></div>
+            ${roleCfg().views.includes("stellar") ? `<button class="btn sm" onclick="window._nav('stellar')">Audit &amp; Receipts →</button>` : ""}
+          </div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head"><h2>13-Stage Research Coverage Map</h2><span class="small muted">Highlights under-researched stages honestly</span></div>
+        ${AVCharts.svgStageHeatmap(eco.evidence_coverage_by_stage)}
+      </div>
+
+      <div class="grid-2">
+        <div class="panel">
+          <div class="panel-head"><h2>Cross-Programme Impact Outcomes</h2>${roleCfg().views.includes("evaluations") ? `<button class="btn sm" onclick="window._nav('evaluations')">Impact &amp; Savings →</button>` : ""}</div>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Programme</th><th>Method</th><th>Before → After</th><th>Net Financial Gain</th><th>Verified</th></tr></thead>
+            <tbody>
+              ${(eco.intervention_performance || []).map((p) => `<tr>
+                <td><b>${esc(p.project_name)}</b><div class="small muted">${esc(p.commodity)} · ${esc(p.country)}</div></td>
+                <td class="small">${esc(humanLabel(p.design))}</td>
+                <td>${p.baseline_value}% → <b>${p.followup_value}%</b>${p.did_effect !== null ? `<div class="small muted">Net Adjusted: ${p.did_effect}%</div>` : ""}</td>
+                <td>$${fmtNum(p.net_economic_benefit, 0)} ${p.roi_pct !== null ? `<div class="small muted">ROI: ${p.roi_pct}%</div>` : ""}</td>
+                <td>${p.independently_verified ? statusPill("approved") : statusPill("pending")}</td>
+              </tr>`).join("") || `<tr><td colspan="5" class="empty">No impact evaluations recorded yet.</td></tr>`}
+            </tbody>
+          </table></div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head"><h2>Recent Activity Log</h2>${roleCfg().views.includes("governance") ? `<button class="btn sm" onclick="window._nav('governance')">Organisation &amp; Admin →</button>` : ""}</div>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Action</th><th>Record</th><th>Actor</th><th>Time</th></tr></thead>
+            <tbody>
+              ${d.recent_activity.slice(0, 8).map((a) => `<tr>
+                <td>${statusPill(a.action)}</td>
+                <td>${esc(humanLabel(a.entity_type))} #${a.entity_id ?? ""}</td>
+                <td class="small">${esc(a.actor)}</td>
+                <td class="small muted">${fmtDate(a.created_at)}</td>
+              </tr>`).join("") || `<tr><td colspan="4" class="empty">No activity recorded yet.</td></tr>`}
+            </tbody>
+          </table></div>
+        </div>
+      </div>
+    `;
+
+    if ($("#btn-go-projects")) $("#btn-go-projects").onclick = () => navigate("projects");
+    if ($("#btn-go-finance")) $("#btn-go-finance").onclick = () => navigate("finance");
+    if ($("#btn-go-audit")) $("#btn-go-audit").onclick = () => navigate("stellar");
+  }
+
+  // ── VIEW 2: EVIDENCE LIBRARY ────────────────────────────────────────────────
+  async function renderEvidence(filters = {}) {
+    const qs = new URLSearchParams(filters).toString();
+    const rows = await api(`/api/evidence${qs ? "?" + qs : ""}`);
+    const canWrite = isWriteAllowed(["admin", "analyst", "project_manager", "reviewer"]);
+
+    $("#app-root").innerHTML = `
+      ${STATE.user.role === "analyst" ? roleBannerHtml(`<button class="btn-on-dark-solid" onclick="window._nav('ai')">Ask Research Assistant →</button>`) : ""}
+      <div class="page-head">
+        <div><h1>Research &amp; Evidence Library</h1><p>Trusted agricultural studies with original licences, limitations, counter-evidence, uploaded lab files, and tamper-evident audit seals.</p></div>
+        ${canWrite ? `<div style="display:flex;gap:8px">
+          <button class="btn" id="btn-bulk-ev">⬆ Bulk Dataset Import</button>
+          <button class="btn primary" id="btn-new-ev">＋ Add Research Source</button>
+        </div>` : `<span class="pill gray">Read-Only Access</span>`}
+      </div>
+
+      <div class="panel">
+        <form id="ev-filter" class="form-grid cols-3" style="margin-bottom:14px">
+          <label>Search text<input name="q" value="${esc(filters.q || "")}" placeholder="FAO, hermetic, potato, moisture…" /></label>
+          <label>Crop / Commodity<input name="commodity" value="${esc(filters.commodity || "")}" placeholder="Maize, Potatoes, Tomatoes…" /></label>
+          <label>Source Type<select name="evidence_class">
+            <option value="">All source types</option>
+            ${["direct_measurement","survey_reported","modelled","literature_derived","expert_assessed","synthetic","independently_verified"].map((c) => `<option value="${c}" ${filters.evidence_class === c ? "selected" : ""}>${esc(humanLabel(c))}</option>`).join("")}
+          </select></label>
+          <div class="full actions" style="margin-top:0"><button class="btn sm" type="submit">Apply Filter</button></div>
+        </form>
+        <div class="table-wrap"><table>
+          <thead><tr><th>ID</th><th>Study &amp; Provenance</th><th>Crop / Stage</th><th>Type</th><th>Licence</th><th>Actions</th></tr></thead>
+          <tbody>
+            ${rows.map((r) => `<tr>
+              <td>#${r.id}</td>
+              <td><b>${esc(r.title)}</b><div class="small muted">${esc(r.source_org)} · ${esc(r.publication_date)} · ${esc(r.study_design || humanLabel(r.method))}</div>${r.counter_evidence ? `<div class="small" style="color:var(--amber)">⚠ Counter-evidence: ${esc(r.counter_evidence)}</div>` : ""}</td>
+              <td>${esc(r.commodity || "—")} / ${esc(humanLabel(r.stage))}<div class="small muted">${esc(r.country || "Global")}</div></td>
+              <td>${statusPill(r.evidence_class)}</td>
+              <td class="small">${esc(r.licence || "Unspecified")}</td>
+              <td style="white-space:nowrap">
+                <button class="btn sm" data-ev-view="${r.id}">Inspect &amp; Files</button>
+                ${canWrite ? `<button class="btn sm blue" data-ev-commit="${r.id}">Seal Record</button>` : ""}
+              </td>
+            </tr>`).join("") || `<tr><td colspan="6" class="empty">No matching research records.</td></tr>`}
+          </tbody>
+        </table></div>
+      </div>
+    `;
+    $("#ev-filter").onsubmit = (e) => {
+      e.preventDefault();
+      const fd = Object.fromEntries(new FormData(e.target).entries());
+      Object.keys(fd).forEach((k) => !fd[k] && delete fd[k]);
+      renderEvidence(fd);
+    };
+    if ($("#btn-new-ev")) $("#btn-new-ev").onclick = openEvidenceForm;
+    if ($("#btn-bulk-ev")) $("#btn-bulk-ev").onclick = openBulkEvidenceModal;
+    document.querySelectorAll("[data-ev-view]").forEach((b) => (b.onclick = () => inspectEvidence(Number(b.dataset.evView), canWrite)));
+    document.querySelectorAll("[data-ev-commit]").forEach((b) => {
+      b.onclick = async () => {
+        try {
+          const res = await api(`/api/evidence/${b.dataset.evCommit}/commitment`, { method: "POST" });
+          toast(`Audit seal #${res.id} generated`);
+          openModal("Tamper-Evident Audit Seal Generated", `
+            <div class="notice success">This research record is now sealed. Anyone can verify that it has not been altered using the verification code below.</div>
+            <p><b>Verification Code:</b> <span class="mono">${esc(res.digest)}</span>${copyBtn(res.digest)}</p>
+            <p><b>Audit Status:</b> ${statusPill(res.chain_status)}</p>
+            <div class="actions"><button class="btn primary" id="btn-submit-chain">Publish External Audit Proof</button></div>
+            <details style="margin-top:12px"><summary class="small muted" style="cursor:pointer">View Sealed Record Details</summary><pre class="code-box" style="margin-top:8px">${esc(JSON.stringify(res.manifest, null, 2))}</pre></details>
+          `);
+          $("#btn-submit-chain").onclick = async () => {
+            const sub = await api(`/api/stellar/commitments/${res.id}/submit`, { method: "POST" });
+            toast(`Audit seal status: ${humanLabel(sub.chain_status)}`);
+            openModal("External Audit Proof Prepared", `
+              <div class="notice info">Status: ${statusPill(sub.chain_status)} — External treasury sign-off payload prepared safely without storing private keys.</div>
+              <details open><summary class="small muted" style="cursor:pointer">Technical Proof Record</summary><pre class="code-box" style="margin-top:8px">${esc(JSON.stringify(sub, null, 2))}</pre></details>
+            `);
+            refreshBadges();
+          };
+          refreshBadges();
+        } catch (err) { toast(err.message, "error"); }
+      };
+    });
+  }
+
+  function openBulkEvidenceModal() {
+    const sample = JSON.stringify([{
+      title: "WRI Food Loss and Waste Accounting and Reporting Standard (Version 1.0)",
+      source_org: "World Resources Institute (WRI)",
+      publication_date: "2024-01-01",
+      country: "Global",
+      commodity: "Multi-crop",
+      stage: "processing",
+      evidence_class: "literature_derived",
+      findings_summary: "Defines globally consistent scope, material types, destinations, and quantification methods for FLW accounting.",
+      limitations: "Accounting framework only; does not prescribe intervention efficacy.",
+      licence: "CC BY 4.0",
+    }], null, 2);
+    openModal("Bulk Research Dataset Importer", `
+      <p class="small muted">Protects source integrity automatically: duplicate titles are skipped and every imported study must include its original reuse licence.</p>
+      <form id="bulk-ev-form" class="form-grid">
+        <label class="full">Structured Research Records<textarea name="records" style="min-height:180px;font-family:monospace;font-size:12px">${esc(sample)}</textarea></label>
+        <div class="full actions"><button class="btn primary" type="submit">Validate &amp; Import</button></div>
+      </form>
+    `);
+    $("#bulk-ev-form").onsubmit = async (e) => {
+      e.preventDefault();
+      try {
+        const recs = JSON.parse(new FormData(e.target).get("records"));
+        const res = await api("/api/evidence/import-json", { method: "POST", body: JSON.stringify({ records: recs, require_licence: true }) });
+        closeModal();
+        toast(`Imported ${res.imported_count}, skipped ${res.skipped_count}, errors ${res.error_count}`);
+        refreshBadges(); renderEvidence();
+      } catch (err) { toast(err.message, "error"); }
+    };
+  }
+
+  async function inspectEvidence(id, canWrite) {
+    const r = await api(`/api/evidence/${id}`);
+    openModal(`Evidence #${r.id}: ${r.title}`, `
+      <div class="grid-2">
+        <div>
+          <p><b>Source Org:</b> ${esc(r.source_org)} (${esc(r.publication_date)})</p>
+          <p><b>Authors:</b> ${esc(r.authors || "—")}</p>
+          <p><b>Class:</b> ${statusPill(r.evidence_class)} · <b>Confidence:</b> ${r.extraction_confidence}</p>
+          <p><b>Licence:</b> ${esc(r.licence || "—")}</p>
+          <p><b>DOI/URL:</b> ${r.doi_or_url ? `<a target="_blank" href="${esc(r.doi_or_url)}">${esc(r.doi_or_url)}</a>` : "—"}</p>
+        </div>
+        <div>
+          <p><b>Findings:</b> ${esc(r.findings_summary || "—")}</p>
+          <p><b>Limitations:</b> ${esc(r.limitations || "—")}</p>
+          <p><b>Counter-Evidence:</b> ${esc(r.counter_evidence || "None recorded")}</p>
+        </div>
+      </div>
+      <hr style="border:0;border-top:1px solid var(--line);margin:14px 0" />
+      <h3>Extracted Claims (${r.claims.length})</h3>
+      ${r.claims.map((c) => `<div class="card-item"><b>${esc(c.claim_text)}</b><div class="small muted">${esc(c.metric_name)}: ${c.metric_value ?? ""} ${esc(c.metric_unit)} · Direction: ${esc(c.direction)}</div></div>`).join("") || `<p class="small muted">No atomic claims extracted yet.</p>`}
+      ${canWrite ? `<form id="add-claim-form" class="form-grid" style="margin-top:10px">
+        <label class="full">Add Extracted Claim<input name="claim_text" required placeholder="e.g., Hermetic bags reduced storage losses by 60–80%" /></label>
+        <label>Metric Name<input name="metric_name" placeholder="storage_loss_reduction" /></label>
+        <label>Metric Value<input name="metric_value" type="number" step="any" /></label>
+        <label>Unit<input name="metric_unit" placeholder="%" /></label>
+        <label>Direction<select name="direction"><option value="reduction">reduction</option><option value="increase">increase</option><option value="mixed">mixed</option><option value="neutral">neutral</option></select></label>
+        <div class="full actions"><button class="btn sm primary" type="submit">Save Claim</button></div>
+      </form>` : ""}
+      <hr style="border:0;border-top:1px solid var(--line);margin:14px 0" />
+      <h3>Uploaded Files &amp; Integrity Checks (${r.attachments.length})</h3>
+      ${r.attachments.map((a) => `<div class="card-item">
+        <b>${esc(a.filename)}</b> (${fmtNum(a.size_bytes / 1024, 1)} KB) · ${statusPill(a.integrity_status)}
+        <div class="mono small">Fingerprint: ${shortHash(a.sha256_digest)}${copyBtn(a.sha256_digest)}</div>
+        <div class="actions" style="justify-content:flex-start;margin-top:6px">
+          <button class="btn sm" type="button" data-auth-dl="/api/attachments/${a.id}/download" data-dl-name="${esc(a.filename)}">⬇ Download</button>
+          <button class="btn sm" data-verify-att="${a.id}">Check File Integrity</button>
+        </div>
+      </div>`).join("") || `<p class="small muted">No files uploaded yet.</p>`}
+      ${canWrite ? `<form id="upload-att-form" style="display:flex;gap:8px;align-items:center;margin-top:8px">
+        <input type="file" name="file" required />
+        <button class="btn sm primary" type="submit">Upload &amp; Seal File</button>
+      </form>` : ""}
+    `);
+    if ($("#add-claim-form")) {
+      $("#add-claim-form").onsubmit = async (e) => {
+        e.preventDefault();
+        const fd = Object.fromEntries(new FormData(e.target).entries());
+        fd.metric_value = fd.metric_value === "" ? null : Number(fd.metric_value);
+        await api(`/api/evidence/${id}/claims`, { method: "POST", body: JSON.stringify(fd) });
+        toast("Claim saved"); inspectEvidence(id, canWrite);
+      };
+    }
+    if ($("#upload-att-form")) {
+      $("#upload-att-form").onsubmit = async (e) => {
+        e.preventDefault();
+        await api(`/api/evidence/${id}/attachments`, { method: "POST", body: new FormData(e.target) });
+        toast("File uploaded & integrity seal created"); inspectEvidence(id, canWrite);
+      };
+    }
+    document.querySelectorAll("[data-verify-att]").forEach((b) => {
+      b.onclick = async () => {
+        const res = await api(`/api/attachments/${b.dataset.verifyAtt}/verify`);
+        toast(res.valid ? `File Integrity Confirmed (${shortHash(res.actual_sha256)})` : `INTEGRITY ALERT: ${humanLabel(res.integrity_status)}`, res.valid ? "success" : "error");
+      };
+    });
+  }
+
+  function openEvidenceForm() {
+    openModal("Add Evidence Source", `<form id="new-ev-form" class="form-grid">
+      <label class="full">Title *<input name="title" required /></label>
+      <label>Source Organisation<input name="source_org" placeholder="FAO, IFPRI, Ceres2030…" /></label>
+      <label>Authors<input name="authors" /></label>
+      <label>Publication Date<input name="publication_date" type="date" /></label>
+      <label>DOI or URL<input name="doi_or_url" placeholder="https://…" /></label>
+      <label>Country / Region<input name="country" placeholder="Kenya, Global…" /></label>
+      <label>Commodity<input name="commodity" placeholder="Maize, Potatoes…" /></label>
+      <label>Value-Chain Stage<input name="stage" placeholder="storage, transport, harvest…" /></label>
+      <label>Source Type<select name="evidence_class">
+        ${["literature_derived","direct_measurement","survey_reported","modelled","expert_assessed","independently_verified","synthetic"].map((c) => `<option value="${c}">${esc(humanLabel(c))}</option>`).join("")}
+      </select></label>
+      <label>Study Design<input name="study_design" placeholder="RCT, Baseline survey, Systematic review…" /></label>
+      <label>Reuse Licence<input name="licence" placeholder="CC BY 4.0" /></label>
+      <label class="full">Findings Summary<textarea name="findings_summary"></textarea></label>
+      <label class="full">Methodological Limitations<textarea name="limitations"></textarea></label>
+      <label class="full">Counter-Evidence / Conflicting Findings<textarea name="counter_evidence"></textarea></label>
+      <div class="full actions"><button class="btn primary" type="submit">Save Evidence</button></div>
+    </form>`);
+    $("#new-ev-form").onsubmit = async (e) => {
+      e.preventDefault();
+      await api("/api/evidence", { method: "POST", body: JSON.stringify(Object.fromEntries(new FormData(e.target).entries())) });
+      closeModal(); toast("Evidence source recorded"); refreshBadges(); renderEvidence();
+    };
+  }
+
 })();
