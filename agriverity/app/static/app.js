@@ -2930,4 +2930,325 @@
     });
   }
 
+  // ── VIEW 10: FUNDING, ESCROW & PAYOUTS (SEGMENTED SUB-TABS!) ────────────────
+  async function renderFinance() {
+    const [agrs, txs, trial, wrs, claims, projs, lots] = await Promise.all([
+      api("/api/funding-agreements"),
+      api("/api/funding"),
+      api("/api/ledger/trial-balance"),
+      api("/api/warehouse-receipts"),
+      api("/api/insurance-claims"),
+      api("/api/projects"),
+      api("/api/lots"),
+    ]);
+    const projName = (pid) => projs.find((p) => p.id === pid)?.name || `Project #${pid}`;
+    const tab = STATE.subTabs.finance || "escrow";
+    const canFund = isWriteAllowed(["admin", "funder"]);
+    const canOps = isWriteAllowed(["admin", "funder", "project_manager"]);
+
+    $("#app-root").innerHTML = `
+      ${STATE.user.role === "funder" ? roleBannerHtml(`<button class="btn-on-dark-solid" id="banner-new-agr">＋ Create Funding Agreement</button>`) : ""}
+      <div class="page-head">
+        <div><h1>Project Funding, Escrow &amp; Payouts</h1><p>Hold project capital safely in escrow, release payments when loss reduction is confirmed, pay groups of farmers, and review balanced books.</p></div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <span class="pill ${trial.balanced ? "" : "red"}">Accounting Books: ${trial.balanced ? "Balanced ✓" : "Needs Check ⚠"}</span>
+          ${canFund ? `<button class="btn" id="btn-batch-pay">Pay Multiple Farmers</button><button class="btn primary" id="btn-new-agr">＋ New Funding Pool</button>` : ""}
+        </div>
+      </div>
+
+      <div class="seg-tabs">
+        <button class="${tab === "escrow" ? "active" : ""}" data-fin-tab="escrow">Escrow &amp; Co-Funding (${agrs.length})</button>
+        <button class="${tab === "ledger" ? "active" : ""}" data-fin-tab="ledger">Balanced Books (${txs.length})</button>
+        <button class="${tab === "conditional" ? "active" : ""}" data-fin-tab="conditional">Storage Receipts &amp; Insurance (${wrs.length + claims.length})</button>
+      </div>
+
+      ${tab === "escrow" ? `
+        <div class="panel">
+          <div class="panel-head"><h2>Escrow &amp; Cooperative Co-Funding Pools</h2></div>
+          ${agrs.map((a) => `
+            <div class="card-item">
+              <div class="panel-head" style="margin-bottom:6px">
+                <div><b>#${a.id} ${esc(a.title)}</b> (${esc(projName(a.project_id))}) ${statusPill(a.status)} ${a.rbf_enabled ? `<span class="pill blue">Outcome Payout: ${a.rbf_min_reduction_bps/100}%–${a.rbf_full_reduction_bps/100}% Loss Drop</span>` : ""} ${a.is_cooperative_pool ? `<span class="pill">Co-Funding Pool</span>` : ""}</div>
+                <div style="display:flex;gap:6px">
+                  ${canFund && a.status !== "cancelled" ? `<button class="btn sm primary" data-fund-agr="${a.id}">＋ Deposit</button><button class="btn sm danger" data-cancel-agr="${a.id}">Cancel for Refunds</button>` : (a.status === "cancelled" ? `<span class="pill red">Cancelled — Refunds Open</span>` : "")}
+                </div>
+              </div>
+              <div class="grid-3" style="margin:8px 0">
+                <div><small class="muted">Funded / Budget</small><div><b>${fmtNum(a.funded_amount, 2)} / ${fmtNum(a.total_budget, 2)} ${esc(a.asset_code)}</b></div></div>
+                <div><small class="muted">Paid Out / Available / Refunded</small><div><b>${fmtNum(a.released_amount, 2)} / ${fmtNum(a.available_balance, 2)} / ${fmtNum(a.refunded_amount, 2)} ${esc(a.asset_code)}</b></div></div>
+                <div><small class="muted">Sign-Offs Required</small><div><b>${a.approval_threshold} approvers</b> ${a.stellar_tx_hash ? `· Receipt <span class="mono">${shortHash(a.stellar_tx_hash)}</span>` : ""}</div></div>
+              </div>
+              ${a.contributions.length ? `<div style="margin-top:8px">
+                <div class="small muted" style="margin-bottom:4px"><b>Co-Funders &amp; Proportional Pool Shares:</b></div>
+                ${a.contributions.map((c) => `<div style="display:flex;justify-content:space-between;align-items:center;padding:5px 0;border-top:1px solid var(--line)" class="small">
+                  <span><b>${esc(c.contributor_name)}</b> — ${fmtNum(c.amount, 2)} ${esc(c.asset_code)} (<b>${c.share_pct}%</b> share) ${c.refunded_amount > 0 ? `· Refunded: ${fmtNum(c.refunded_amount, 2)}` : ""}</span>
+                  ${canFund && a.status === "cancelled" && c.refunded_amount <= 0 ? `<button class="btn sm" data-ref-contrib="${a.id}:${c.id}">Claim Proportional Refund</button>` : statusPill(c.status)}
+                </div>`).join("")}
+              </div>` : ""}
+            </div>`).join("") || `<div class="empty">No funding pools created yet.</div>`}
+        </div>
+      ` : tab === "ledger" ? `
+        <div class="grid-2">
+          <div class="panel">
+            <div class="panel-head"><h2>Double-Entry Trial Balance</h2><button class="btn sm" type="button" data-auth-dl="/api/exports/ledger.csv" data-dl-name="agriverity-double-entry-ledger.csv">⬇ Export Ledger CSV</button></div>
+            <div class="table-wrap"><table>
+              <thead><tr><th>Account</th><th>Currency</th><th>Side</th><th>Total</th></tr></thead>
+              <tbody>${trial.accounts.map((a) => `<tr><td><b>${esc(humanLabel(a.account_code))}</b></td><td>${esc(a.currency)}</td><td>${statusPill(a.direction)}</td><td><b>${fmtNum(a.total, 2)}</b></td></tr>`).join("") || `<tr><td colspan="4" class="empty">No accounting entries yet.</td></tr>`}</tbody>
+            </table></div>
+          </div>
+          <div class="panel">
+            <h2>Disbursement &amp; Deposit Ledger (${txs.length})</h2>
+            <div class="table-wrap"><table>
+              <thead><tr><th>ID</th><th>Type</th><th>Amount</th><th>From → To</th><th>Status</th><th>Action</th></tr></thead>
+              <tbody>${txs.slice(0, 20).map((t) => `<tr>
+                <td>#${t.id}</td>
+                <td>${esc(humanLabel(t.transaction_type))}</td>
+                <td><b>${fmtNum(t.amount, 2)} ${esc(t.currency)}</b></td>
+                <td class="small">${esc(t.payer)} → ${esc(t.payee)}</td>
+                <td>${statusPill(t.reconciliation_status)}</td>
+                <td>${canFund && t.reconciliation_status !== "reversed" && t.status !== "reversal" ? `<button class="btn sm danger" data-rev-tx="${t.id}">Reverse</button>` : "—"}</td>
+              </tr>`).join("") || `<tr><td colspan="6" class="empty">No transactions yet.</td></tr>`}</tbody>
+            </table></div>
+          </div>
+        </div>
+      ` : `
+        <div class="grid-2">
+          <div class="panel">
+            <div class="panel-head"><h2>Warehouse Storage Receipts (Custody-Gated)</h2>${canOps ? `<button class="btn sm" id="btn-new-wr">＋ Register Receipt</button>` : ""}</div>
+            <p class="small muted">Collateral financing remains locked until enforceable warehouse operator licensing and legal title are confirmed.</p>
+            ${wrs.map((w) => `<div class="card-item"><b>${esc(w.receipt_number)}</b> (Batch #${w.lot_id}) · ${Number(w.stored_quantity).toLocaleString()} ${esc(w.unit)} · Operator: ${esc(w.custodian_name)}<div>${statusPill(w.legal_enforceability_status)} Collateral Ready: <b>${w.tokenisation_enabled ? "Yes" : "Pending Custody Check"}</b></div></div>`).join("") || `<div class="empty">No warehouse receipts registered yet.</div>`}
+          </div>
+          <div class="panel">
+            <div class="panel-head"><h2>Crop Insurance Claims (Insurer-Governed)</h2>${canOps ? `<button class="btn sm" id="btn-new-ins">＋ Submit Claim</button>` : ""}</div>
+            <p class="small muted">AgriVerity packages verified field evidence cleanly; licensed insurers always retain binding claim approval authority.</p>
+            ${claims.map((cl) => `<div class="card-item" style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+              <div><b>${esc(cl.policy_reference)}</b> (${esc(cl.insurer_name)}) · Claimed: <b>$${fmtNum(cl.claimed_loss_amount, 0)}</b><div class="small muted" style="margin:3px 0">${esc(cl.event_description)}</div><div>${statusPill(cl.assessor_status)} Approved Payout: <b>$${fmtNum(cl.approved_payout_amount, 0)}</b></div></div>
+              ${canFund && cl.assessor_status === "pending_insurer_review" ? `<button class="btn sm" data-ins-dec="${cl.id}" data-ins-amt="${cl.claimed_loss_amount}">Record Insurer Decision</button>` : ""}
+            </div>`).join("") || `<div class="empty">No crop insurance claims submitted yet.</div>`}
+          </div>
+        </div>
+      `}
+    `;
+
+    document.querySelectorAll("[data-fin-tab]").forEach((b) => {
+      b.onclick = () => { STATE.subTabs.finance = b.dataset.finTab; renderFinance(); };
+    });
+
+    const openAgrModal = () => {
+      openModal("Create Project Funding / Escrow Pool", `<form id="agr-form" class="form-grid">
+        <label class="full">Select Project *<select name="project_id" required>${projs.map((p) => `<option value="${p.id}">#${p.id} — ${esc(p.name)} (${esc(p.commodity)})</option>`).join("")}</select></label>
+        <label class="full">Funding Pool Name *<input name="title" required value="Nakuru Maize Storage Outcome Fund" /></label>
+        <label>Lead Funder<input name="funder_name" value="${esc(STATE.user.organisation_name)}" /></label>
+        <label>Currency<select name="asset_code"><option value="USDC">US Dollar Digital (USDC)</option><option value="EURC">Euro Digital (EURC)</option><option value="XLM">Pilot Network Unit</option></select></label>
+        <label>Total Budget *<input name="total_budget" type="number" step="any" required value="25000" /></label>
+        <label>Approvers Required Before Release<input name="approval_threshold" type="number" value="2" min="1" /></label>
+        <label>Minimum Loss Drop for Payout (%)<input name="rbf_min_pct" type="number" step="0.1" value="4.0" /></label>
+        <label>Target Loss Drop for 100% Payout (%)<input name="rbf_full_pct" type="number" step="0.1" value="10.0" /></label>
+        <label><input type="checkbox" name="rbf_enabled" checked style="width:auto;display:inline;margin-right:6px" /> Pay based on verified crop-loss reduction</label>
+        <label><input type="checkbox" name="is_cooperative_pool" style="width:auto;display:inline;margin-right:6px" /> Allow multiple co-funders to pool funds</label>
+        <div class="full actions"><button class="btn primary" type="submit">Create Funding Pool</button></div>
+      </form>`);
+      $("#agr-form").onsubmit = async (e) => {
+        e.preventDefault();
+        const fd = new FormData(e.target);
+        const d = Object.fromEntries(fd.entries());
+        d.project_id = Number(d.project_id);
+        d.total_budget = Number(d.total_budget || 0);
+        d.approval_threshold = Number(d.approval_threshold || 1);
+        d.rbf_min_reduction_bps = Math.round(Number(d.rbf_min_pct || 0) * 100);
+        d.rbf_full_reduction_bps = Math.round(Number(d.rbf_full_pct || 0) * 100);
+        delete d.rbf_min_pct;
+        delete d.rbf_full_pct;
+        d.rbf_enabled = fd.get("rbf_enabled") === "on";
+        d.is_cooperative_pool = fd.get("is_cooperative_pool") === "on";
+        await api("/api/funding-agreements", { method: "POST", body: JSON.stringify(d) });
+        closeModal(); toast("Funding pool created and recorded"); renderFinance();
+      };
+    };
+    if ($("#btn-new-agr")) $("#btn-new-agr").onclick = openAgrModal;
+    if ($("#banner-new-agr")) $("#banner-new-agr").onclick = openAgrModal;
+
+    document.querySelectorAll("[data-fund-agr]").forEach((b) => {
+      b.onclick = () => {
+        const aid = Number(b.dataset.fundAgr);
+        openModal(`Deposit into Agreement #${aid}`, `<form id="fund-form" class="form-grid">
+          <label>Contributor Name *<input name="contributor_name" required value="${esc(STATE.user.organisation_name)}" /></label>
+          <label>Amount *<input name="amount" type="number" step="any" required value="5000" /></label>
+          <label>Contributor Settlement Account<input name="contributor_stellar_address" placeholder="Optional external account ID" /></label>
+          <label>Settlement Receipt Reference (Optional)<input name="stellar_tx_hash" /></label>
+          <div class="full actions"><button class="btn primary" type="submit">Record Escrow Deposit</button></div>
+        </form>`);
+        $("#fund-form").onsubmit = async (e) => {
+          e.preventDefault();
+          const d = Object.fromEntries(new FormData(e.target).entries());
+          d.amount = Number(d.amount);
+          await api(`/api/funding-agreements/${aid}/fund`, { method: "POST", body: JSON.stringify(d) });
+          closeModal(); toast("Escrow deposit recorded"); renderFinance(); refreshBadges();
+        };
+      };
+    });
+    document.querySelectorAll("[data-cancel-agr]").forEach((b) => {
+      b.onclick = () => {
+        const aid = Number(b.dataset.cancelAgr);
+        openModal(`Cancel Agreement #${aid}`, `<form id="canc-form" class="form-grid">
+          <label class="full">Cancellation Reason *<textarea name="reason" required placeholder="Project closed early; opening proportional refunds."></textarea></label>
+          <div class="full actions"><button class="btn danger" type="submit">Cancel Agreement</button></div>
+        </form>`);
+        $("#canc-form").onsubmit = async (e) => {
+          e.preventDefault();
+          try {
+            await api(`/api/funding-agreements/${aid}/cancel`, { method: "POST", body: JSON.stringify(Object.fromEntries(new FormData(e.target).entries())) });
+            closeModal(); toast("Agreement cancelled — proportional refunds open"); renderFinance();
+          } catch (err) { toast(err.message, "error"); }
+        };
+      };
+    });
+    document.querySelectorAll("[data-ref-contrib]").forEach((b) => {
+      b.onclick = async () => {
+        const [aid, cid] = b.dataset.refContrib.split(":");
+        try {
+          const res = await api(`/api/funding-agreements/${aid}/contributions/${cid}/refund`, { method: "POST" });
+          toast(`Refunded ${res.refund_amount} ${res.asset_code} to ${res.contributor_name}`);
+          renderFinance(); refreshBadges();
+        } catch (err) { toast(err.message, "error"); }
+      };
+    });
+    if ($("#btn-batch-pay")) {
+      $("#btn-batch-pay").onclick = () => {
+        const activeAgrs = agrs.filter((a) => a.status !== "cancelled" && a.available_balance > 0);
+        if (!activeAgrs.length) { toast("Deposit funds into an active funding pool first", "error"); return; }
+        const recipientRowHtml = (name = "", role = "farmer", amt = "") => `
+          <div class="bp-row" style="display:grid;grid-template-columns:1.5fr 1fr 0.9fr auto;gap:8px;align-items:end;margin-bottom:8px">
+            <label>Recipient Name<input class="bp-name" value="${esc(name)}" placeholder="Farmer or Coop Name" required /></label>
+            <label>Role<select class="bp-role">
+              ${["farmer","cooperative","supplier","transporter","storage_operator"].map((r) => `<option value="${r}" ${role === r ? "selected" : ""}>${esc(humanLabel(r))}</option>`).join("")}
+            </select></label>
+            <label>Amount<input class="bp-amt" type="number" step="any" min="0.01" value="${esc(amt)}" required /></label>
+            <button type="button" class="btn sm danger bp-del" title="Remove row">✕</button>
+          </div>`;
+
+        openModal("Pay Multiple Farmers / Suppliers", `<form id="bp-form" class="form-grid">
+          <label>Funding Pool *<select name="agreement_id" required>${activeAgrs.map((a) => `<option value="${a.id}">#${a.id} — ${esc(a.title)} (${fmtNum(a.available_balance, 0)} ${esc(a.asset_code)} available)</option>`).join("")}</select></label>
+          <label>Payout Description<input name="notes" value="Harvest quality bonus distribution" /></label>
+          <div class="full">
+            <div class="panel-head" style="margin-bottom:8px"><h3 style="margin:0">Recipients</h3><button type="button" class="btn sm" id="bp-add-row">＋ Add Recipient</button></div>
+            <div id="bp-rows">
+              ${recipientRowHtml("Wanjiku Smallholder Group", "farmer", "350")}
+              ${recipientRowHtml("Rift Valley Silo Operators", "supplier", "450")}
+            </div>
+          </div>
+          <div class="full actions"><button class="btn primary" type="submit">Send Batch Payout</button></div>
+        </form>`);
+
+        const bindDel = () => {
+          document.querySelectorAll(".bp-del").forEach((btn) => {
+            btn.onclick = () => {
+              if (document.querySelectorAll(".bp-row").length > 1) btn.closest(".bp-row").remove();
+            };
+          });
+        };
+        bindDel();
+        $("#bp-add-row").onclick = () => {
+          $("#bp-rows").insertAdjacentHTML("beforeend", recipientRowHtml("", "farmer", "200"));
+          bindDel();
+        };
+        $("#bp-form").onsubmit = async (e) => {
+          e.preventDefault();
+          try {
+            const fd = new FormData(e.target);
+            const items = Array.from(document.querySelectorAll(".bp-row")).map((row) => ({
+              recipient_name: row.querySelector(".bp-name").value.trim(),
+              recipient_role: row.querySelector(".bp-role").value,
+              amount: Number(row.querySelector(".bp-amt").value),
+            })).filter((it) => it.recipient_name && it.amount > 0);
+            if (!items.length) { toast("Add at least one recipient with a valid amount", "error"); return; }
+            const res = await api("/api/funding/batch-payout", {
+              method: "POST",
+              body: JSON.stringify({ agreement_id: Number(fd.get("agreement_id")), notes: fd.get("notes"), items }),
+            });
+            closeModal(); toast(`Paid ${res.total_disbursed} across ${res.recipient_count} recipients`); renderFinance(); refreshBadges();
+          } catch (err) { toast(err.message, "error"); }
+        };
+      };
+    }
+    document.querySelectorAll("[data-rev-tx]").forEach((b) => {
+      b.onclick = () => {
+        const tid = Number(b.dataset.revTx);
+        openModal(`Post Immutable Reversing Entry — TX #${tid}`, `<form id="rev-form" class="form-grid">
+          <label class="full">Reversal Reason (original journal preserved) *<textarea name="reason" required></textarea></label>
+          <div class="full actions"><button class="btn danger" type="submit">Post Reversal Journal</button></div>
+        </form>`);
+        $("#rev-form").onsubmit = async (e) => {
+          e.preventDefault();
+          try {
+            await api(`/api/funding/${tid}/reverse`, { method: "POST", body: JSON.stringify(Object.fromEntries(new FormData(e.target).entries())) });
+            closeModal(); toast("Reversing entry posted"); renderFinance();
+          } catch (err) { toast(err.message, "error"); }
+        };
+      };
+    });
+    if ($("#btn-new-wr")) {
+      $("#btn-new-wr").onclick = () => {
+        openModal("Register Warehouse Storage Receipt", `<form id="wr-form" class="form-grid">
+          <label class="full">Stored Crop Batch *<select name="lot_id" required>${lots.map((l) => `<option value="${l.id}">${esc(l.code)} — ${esc(l.commodity)} (${l.current_quantity} ${esc(l.unit)})</option>`).join("")}</select></label>
+          <label>Receipt Number *<input name="receipt_number" required placeholder="WR-KE-2026-104" /></label>
+          <label>Warehouse Operator *<input name="custodian_name" required placeholder="Nakuru Certified Grain Warehouse" /></label>
+          <label>Operator Licence #<input name="custodian_licence" placeholder="WRSC-LIC-2026" /></label>
+          <label>Stored Quantity *<input name="stored_quantity" type="number" step="any" value="2500" required /></label>
+          <label>Unit<input name="unit" value="kg" /></label>
+          <label class="full"><input type="checkbox" name="legal_enforceability_verified" style="width:auto;display:inline;margin-right:6px" /> Warehouse licence &amp; legal title verified</label>
+          <div class="full actions"><button class="btn primary" type="submit">Register Receipt</button></div>
+        </form>`);
+        $("#wr-form").onsubmit = async (e) => {
+          e.preventDefault();
+          const fd = new FormData(e.target);
+          const d = Object.fromEntries(fd.entries());
+          d.lot_id = Number(d.lot_id);
+          d.stored_quantity = Number(d.stored_quantity);
+          d.legal_enforceability_verified = fd.get("legal_enforceability_verified") === "on";
+          await api("/api/warehouse-receipts", { method: "POST", body: JSON.stringify(d) });
+          closeModal(); toast("Warehouse receipt registered"); renderFinance();
+        };
+      };
+    }
+    if ($("#btn-new-ins")) {
+      $("#btn-new-ins").onclick = () => {
+        openModal("Submit Crop Insurance Claim", `<form id="ins-form" class="form-grid">
+          <label class="full">Project<select name="project_id"><option value="">None / General</option>${projs.map((p) => `<option value="${p.id}">#${p.id} — ${esc(p.name)}</option>`).join("")}</select></label>
+          <label>Policy Number *<input name="policy_reference" required placeholder="POL-AGRI-2026-88" /></label>
+          <label>Insurance Company *<input name="insurer_name" required placeholder="ACRE Africa Partner" /></label>
+          <label>Estimated Loss Claimed ($) *<input name="claimed_loss_amount" type="number" step="any" value="2400" required /></label>
+          <label class="full">What Happened *<textarea name="event_description" required placeholder="Describe the weather, storage, or transit incident…"></textarea></label>
+          <div class="full actions"><button class="btn primary" type="submit">Submit Claim to Insurer</button></div>
+        </form>`);
+        $("#ins-form").onsubmit = async (e) => {
+          e.preventDefault();
+          const d = Object.fromEntries(new FormData(e.target).entries());
+          d.project_id = d.project_id ? Number(d.project_id) : null;
+          d.claimed_loss_amount = Number(d.claimed_loss_amount);
+          await api("/api/insurance-claims", { method: "POST", body: JSON.stringify(d) });
+          closeModal(); toast("Claim submitted to insurer workflow"); renderFinance();
+        };
+      };
+    }
+    document.querySelectorAll("[data-ins-dec]").forEach((b) => {
+      b.onclick = () => {
+        const cid = Number(b.dataset.insDec);
+        openModal(`Insurer Assessor Decision — Claim #${cid}`, `<form id="ins-dec-form" class="form-grid">
+          <label>Assessor Status<select name="assessor_status"><option value="approved_by_insurer">Approve Claim Payout</option><option value="rejected_by_insurer">Decline Claim</option><option value="needs_inspection">Request Site Inspection</option></select></label>
+          <label>Approved Payout<input name="approved_payout_amount" type="number" step="any" value="${esc(b.dataset.insAmt)}" /></label>
+          <label class="full">Notes<textarea name="notes"></textarea></label>
+          <div class="full actions"><button class="btn primary" type="submit">Record Insurer Decision</button></div>
+        </form>`);
+        $("#ins-dec-form").onsubmit = async (e) => {
+          e.preventDefault();
+          const d = Object.fromEntries(new FormData(e.target).entries());
+          d.approved_payout_amount = Number(d.approved_payout_amount || 0);
+          await api(`/api/insurance-claims/${cid}/decision`, { method: "POST", body: JSON.stringify(d) });
+          closeModal(); toast("Insurer decision recorded"); renderFinance();
+        };
+      };
+    });
+  }
+
 })();
