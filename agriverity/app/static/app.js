@@ -2688,4 +2688,246 @@
     }
   }
 
+  // ── VIEW 8: IMPACT & SAVINGS RESULTS ────────────────────────────────────────
+  async function renderEvaluations() {
+    const [evals, projs] = await Promise.all([api("/api/evaluations"), api("/api/projects")]);
+    const projName = (pid) => projs.find((p) => p.id === pid)?.name || `Project #${pid}`;
+    const canWrite = isWriteAllowed(["admin", "analyst", "project_manager"]);
+
+    $("#app-root").innerHTML = `
+      <div class="page-head">
+        <div><h1>Impact &amp; Financial Savings</h1><p>See whether an intervention actually reduced crop loss, paid back its cost, and saved water &amp; emissions.</p></div>
+        ${canWrite ? `<button class="btn primary" id="btn-new-eval">＋ Record Impact Results</button>` : ""}
+      </div>
+      ${evals.map((e) => `
+        <div class="panel">
+          <div class="panel-head">
+            <div><h2>${esc(projName(e.project_id))} — ${esc(e.indicator)}</h2><div class="small muted">Method: <b>${esc(humanLabel(e.design))}</b> · Farms/Lots sampled: ${e.sample_size ?? "—"} · Comparison: ${esc(e.comparison_group || "None")}</div></div>
+            <span class="pill blue">Return (ROI): ${e.roi_pct !== null ? `${e.roi_pct}%` : "—"}</span>
+          </div>
+          <div class="grid-2" style="align-items:center;margin-bottom:12px">
+            <div>${AVCharts.svgDidChart(e)}</div>
+            <div class="form-grid">
+              <div class="card-item" style="margin:0"><small class="muted">Before → After</small><div><b>${e.baseline_value} → ${e.followup_value}${esc(e.unit)}</b></div><div class="small muted">${e.absolute_change}${esc(e.unit)} (${e.relative_change_pct ?? "—"}%)</div></div>
+              <div class="card-item" style="margin:0"><small class="muted">True Net Improvement</small><div><b>${e.did_effect !== null ? `${e.did_effect}${esc(e.unit)}` : "N/A"}</b></div><div class="small muted">Likely range: ${e.ci_low ?? "—"} to ${e.ci_high ?? "—"}</div></div>
+              <div class="card-item" style="margin:0"><small class="muted">Net Financial Gain</small><div><b>$${fmtNum(e.net_economic_benefit, 0)}</b></div><div class="small muted">Recovered: $${fmtNum(e.revenue_recovered, 0)} · Payback: ${e.payback_months ?? "—"} mo</div></div>
+              <div class="card-item" style="margin:0"><small class="muted">Climate &amp; Water Saved</small><div><b>${fmtNum(e.environmental_co2e_saved_kg, 0)} kg CO₂e</b></div><div class="small muted">${fmtNum(e.environmental_water_saved_l, 0)} L water</div></div>
+            </div>
+          </div>
+          <p class="small"><b>Plain-Language Summary:</b> ${esc(e.interpretation)}</p>
+          ${e.sensitivity && e.sensitivity.base_case ? `<div class="grid-3" style="margin-top:8px">
+            ${Object.entries(e.sensitivity).map(([k, v]) => `<div class="card-item" style="margin:0"><div class="small muted">${esc(humanLabel(k))}</div><div><b>Net $${fmtNum(v.net_benefit, 0)}</b> · ROI ${v.roi_pct ?? "—"}%</div></div>`).join("")}
+          </div>` : ""}
+        </div>`).join("") || `<div class="panel empty">No impact results recorded yet.</div>`}
+    `;
+    if ($("#btn-new-eval")) {
+      $("#btn-new-eval").onclick = () => {
+        openModal("Record Impact & Financial Savings", `<form id="eval-form" class="form-grid">
+          <label class="full">Select Project *<select name="project_id" required>${projs.map((p) => `<option value="${p.id}">#${p.id} — ${esc(p.name)} (${esc(p.commodity)})</option>`).join("")}</select></label>
+          <label>What Was Measured *<input name="indicator" required value="Storage crop loss rate" /></label>
+          <label>Comparison Method<select name="design">
+            <option value="difference_in_differences">Treated vs Control Farms (Strongest)</option>
+            <option value="before_after_descriptive">Before &amp; After Only</option>
+            <option value="matched_comparison">Matched Farms Comparison</option>
+            <option value="randomised_evaluation">Randomised Trial</option>
+          </select></label>
+          <label>Unit<input name="unit" value="%" /></label>
+          <label>Starting Loss Rate (Before) *<input name="baseline_value" type="number" step="any" required value="18.5" /></label>
+          <label>New Loss Rate (After) *<input name="followup_value" type="number" step="any" required value="7.2" /></label>
+          <label>Comparison Group Before (Optional)<input name="control_baseline_value" type="number" step="any" value="18.0" /></label>
+          <label>Comparison Group After (Optional)<input name="control_followup_value" type="number" step="any" value="17.1" /></label>
+          <label>Farms / Lots Sampled<input name="sample_size" type="number" value="120" /></label>
+          <label>Margin of Error (%)<input name="uncertainty_pct" type="number" step="any" value="8" /></label>
+          <label>Extra Crop Saved for Sale (kg)<input name="additional_saleable_qty_kg" type="number" step="any" value="28250" /></label>
+          <label>Selling Price ($/kg)<input name="realized_price_per_kg" type="number" step="any" value="0.44" /></label>
+          <label>Upfront Equipment Cost ($)<input name="intervention_capex" type="number" step="any" value="4800" /></label>
+          <label>Yearly Running Cost ($)<input name="annual_opex" type="number" step="any" value="950" /></label>
+          <label>Emissions Avoided (kg CO₂e)<input name="environmental_co2e_saved_kg" type="number" step="any" value="14125" /></label>
+          <label>Water Saved (Litres)<input name="environmental_water_saved_l" type="number" step="any" value="22600000" /></label>
+          <label class="full">Other Factors / Weather Notes<textarea name="confounding_factors"></textarea></label>
+          <div class="full actions"><button class="btn primary" type="submit">Calculate &amp; Save Results</button></div>
+        </form>`);
+        $("#eval-form").onsubmit = async (e) => {
+          e.preventDefault();
+          const d = Object.fromEntries(new FormData(e.target).entries());
+          ["project_id","sample_size","baseline_value","followup_value","control_baseline_value","control_followup_value","uncertainty_pct","additional_saleable_qty_kg","realized_price_per_kg","intervention_capex","annual_opex","environmental_co2e_saved_kg","environmental_water_saved_l"].forEach((k) => {
+            d[k] = d[k] === "" ? null : Number(d[k]);
+          });
+          await api("/api/evaluations", { method: "POST", body: JSON.stringify(d) });
+          closeModal(); toast("Impact & financial return calculated"); refreshBadges(); renderEvaluations();
+        };
+      };
+    }
+  }
+
+  // ── VIEW 9: INDEPENDENT REVIEW & DISPUTES ───────────────────────────────────
+  async function renderVerifications() {
+    const [cases, projs, evs, evals] = await Promise.all([
+      api("/api/verifications"),
+      api("/api/projects"),
+      api("/api/evidence"),
+      api("/api/evaluations"),
+    ]);
+    const projName = (pid) => projs.find((p) => p.id === pid)?.name || (pid ? `Programme #${pid}` : "General");
+    const evTitle = (eid) => evs.find((x) => x.id === eid)?.title || `Evidence #${eid}`;
+    const canReview = isWriteAllowed(["admin", "reviewer"]);
+    const canOpen = isWriteAllowed(["admin", "reviewer", "project_manager", "funder"]);
+    const isAdmin = STATE.user.role === "admin";
+
+    $("#app-root").innerHTML = `
+      ${STATE.user.role === "reviewer" ? roleBannerHtml(`<button class="btn-on-dark-solid" onclick="window._nav('stellar')">Audit Seals &amp; Receipts →</button>`) : ""}
+      <div class="page-head">
+        <div><h1>Independent Review &amp; Quality Assurance</h1><p>Inspect supporting research and uploaded lab files, complete quality checklists, confirm real crop-loss reductions independently, or pause payouts if anything needs review.</p></div>
+        ${canOpen ? `<button class="btn primary" id="btn-new-ver">＋ Request Independent Review</button>` : ""}
+      </div>
+      ${cases.map((v) => `
+        <div class="panel">
+          <div class="panel-head">
+            <div><h2>Review #${v.id} — ${esc(projName(v.project_id))} ${statusPill(v.status)}</h2>
+              <div class="small muted">Requested by: <b>${esc(v.requested_by)}</b> (${esc(v.requested_by_org || "—")}) · Auditor: <b>${esc(v.reviewer || "Unassigned")}</b> · Measured Loss Drop: <b>${v.baseline_loss_bps / 100}% → ${v.achieved_loss_bps / 100}%</b></div>
+            </div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap">
+              ${v.status !== "disputed" ? `
+                ${canReview ? `<button class="btn sm primary" data-ver-dec="${v.id}">Approve / Decide</button>` : ""}
+                ${canOpen ? `<button class="btn sm danger" data-ver-disp="${v.id}">Flag Problem</button>` : ""}
+              ` : (isAdmin ? `<button class="btn sm blue" data-ver-res="${v.id}">Resolve Dispute (Admin)</button>` : `<span class="pill red">Paused — Waiting for Admin Review</span>`)}
+            </div>
+          </div>
+          <div class="small" style="margin-bottom:10px">
+            <b>Assurance Standard:</b> ${esc(v.standard)} · <b>Supporting Evidence:</b>
+            ${(v.evidence_ids || []).length ? (v.evidence_ids || []).map((id) => `<button type="button" class="chip" style="padding:3px 9px;font-size:11.5px;margin-left:4px" data-ver-ev="${id}" title="${esc(evTitle(id))}">📄 #${id} ${esc(evTitle(id).slice(0, 36))}${evTitle(id).length > 36 ? "…" : ""}</button>`).join("") : `<span class="muted">None attached yet</span>`}
+          </div>
+          <div class="card-item">
+            <div class="panel-head" style="margin-bottom:6px"><h3>Quality Assurance Checklist</h3>${canReview ? `<button class="btn sm" data-save-chk="${v.id}">Save Checklist</button>` : ""}</div>
+            <div data-chk-box="${v.id}">
+              ${(v.checklist || []).map((item, idx) => `<label style="display:flex;align-items:center;gap:8px;padding:4px 0;color:var(--ink);font-weight:500">
+                <input type="checkbox" data-chk-idx="${idx}" ${item.passed ? "checked" : ""} ${canReview ? "" : "disabled"} style="width:auto;margin:0" /> ${esc(item.item)}
+              </label>`).join("")}
+            </div>
+          </div>
+          <h3>Decision &amp; Audit History (${v.decisions.length})</h3>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Action</th><th>Outcome</th><th>Auditor</th><th>Notes</th><th>Audit Seal</th><th>Date</th></tr></thead>
+            <tbody>
+              ${v.decisions.map((d) => `<tr>
+                <td>${esc(humanLabel(d.action_type))}</td>
+                <td>${statusPill(d.decision)}</td>
+                <td>${esc(d.reviewer)} <span class="small muted">${esc(d.reviewer_org)}</span></td>
+                <td>${esc(d.rationale)}</td>
+                <td class="mono small">${shortHash(d.rationale_hash)}</td>
+                <td class="small">${fmtDate(d.decided_at)}</td>
+              </tr>`).join("") || `<tr><td colspan="6" class="empty">Waiting for an independent auditor to inspect and sign off.</td></tr>`}
+            </tbody>
+          </table></div>
+        </div>`).join("") || `<div class="panel empty">No independent reviews open yet.</div>`}
+    `;
+
+    document.querySelectorAll("[data-ver-ev]").forEach((b) => {
+      b.onclick = () => inspectEvidence(Number(b.dataset.verEv), false);
+    });
+    document.querySelectorAll("[data-save-chk]").forEach((b) => {
+      b.onclick = async () => {
+        const cid = Number(b.dataset.saveChk);
+        const vc = cases.find((x) => x.id === cid);
+        const box = document.querySelector(`[data-chk-box="${cid}"]`);
+        const updated = (vc.checklist || []).map((item, idx) => ({ item: item.item, passed: Boolean(box.querySelector(`[data-chk-idx="${idx}"]`).checked) }));
+        try {
+          await api(`/api/verifications/${cid}/checklist`, { method: "PUT", body: JSON.stringify({ checklist: updated }) });
+          toast("Quality checklist saved"); renderVerifications();
+        } catch (err) { toast(err.message, "error"); }
+      };
+    });
+    if ($("#btn-new-ver")) {
+      $("#btn-new-ver").onclick = () => {
+        openModal("Request Independent Review", `<form id="ver-form" class="form-grid">
+          <label class="full">Select Programme<select name="project_id">${projs.map((p) => `<option value="${p.id}">#${p.id} — ${esc(p.name)}</option>`).join("")}</select></label>
+          <label>Record Type *<select name="subject_type"><option value="evaluation">Impact &amp; Savings Result</option><option value="evidence">Research Evidence</option><option value="project">Programme Milestone</option></select></label>
+          <label>Linked Impact Result / Record *<select name="subject_id">
+            ${evals.map((ev) => `<option value="${ev.id}">Result #${ev.id} — ${esc(ev.indicator)} (${ev.baseline_value}% → ${ev.followup_value}%)</option>`).join("") || `<option value="1">Record #1</option>`}
+          </select></label>
+          <label>Starting Loss Rate (%) *<input name="baseline_loss_pct" type="number" step="0.1" value="18.5" required /></label>
+          <label>New Measured Loss Rate (%) *<input name="achieved_loss_pct" type="number" step="0.1" value="7.2" required /></label>
+          <label>Requested By<input name="requested_by" value="${esc(STATE.user.id)}" /></label>
+          <label>Your Organisation<input name="requested_by_org" value="${esc(STATE.user.organisation_name)}" /></label>
+          <label class="full">Review Standard<input name="standard" value="AgriVerity-Assurance-V1" /></label>
+          <div class="full">
+            <label style="margin-bottom:6px">Attach Supporting Research / Evidence *</label>
+            <div style="max-height:130px;overflow:auto;border:1px solid var(--line);border-radius:9px;padding:8px 10px;background:var(--panel-alt)">
+              ${evs.map((e, i) => `<label style="display:flex;align-items:center;gap:8px;padding:3px 0;font-weight:500"><input type="checkbox" name="ev_pick" value="${e.id}" ${i === 0 ? "checked" : ""} style="width:auto;margin:0" /> #${e.id} ${esc(e.title)}</label>`).join("")}
+            </div>
+          </div>
+          <label class="full">Notes for Independent Auditor<textarea name="notes" placeholder="Add field context or links to weighing records…"></textarea></label>
+          <div class="full actions"><button class="btn primary" type="submit">Submit for Review</button></div>
+        </form>`);
+        $("#ver-form").onsubmit = async (e) => {
+          e.preventDefault();
+          const fd = new FormData(e.target);
+          const d = Object.fromEntries(fd.entries());
+          d.project_id = d.project_id === "" ? null : Number(d.project_id);
+          d.subject_id = Number(d.subject_id);
+          d.baseline_loss_bps = Math.round(Number(d.baseline_loss_pct || 0) * 100);
+          d.achieved_loss_bps = Math.round(Number(d.achieved_loss_pct || 0) * 100);
+          delete d.baseline_loss_pct;
+          delete d.achieved_loss_pct;
+          delete d.ev_pick;
+          d.evidence_ids = fd.getAll("ev_pick").map(Number).filter(Boolean);
+          await api("/api/verifications", { method: "POST", body: JSON.stringify(d) });
+          closeModal(); toast("Submitted for independent review"); refreshBadges(); renderVerifications();
+        };
+      };
+    }
+    document.querySelectorAll("[data-ver-dec]").forEach((b) => {
+      b.onclick = () => {
+        const cid = Number(b.dataset.verDec);
+        openModal(`Record Auditor Decision — Review #${cid}`, `<form id="vdec-form" class="form-grid">
+          <label>Decision<select name="decision"><option value="approved">Approve Verified Outcome</option><option value="rejected">Reject Claim</option><option value="needs_more_evidence">Request More Proof</option></select></label>
+          <label>Independent Auditor *<input name="reviewer" required value="${esc(STATE.user.id)}" /></label>
+          <label class="full">Auditor Organisation<input name="reviewer_org" value="${esc(STATE.user.organisation_name)}" /></label>
+          <label class="full">Audit Rationale *<textarea name="rationale" required>Cross-checked weighing logs, calibrated moisture observations, and random sampling records.</textarea></label>
+          <div class="full actions"><button class="btn primary" type="submit">Submit Official Sign-Off</button></div>
+        </form>`);
+        $("#vdec-form").onsubmit = async (e) => {
+          e.preventDefault();
+          try {
+            await api(`/api/verifications/${cid}/decision`, { method: "POST", body: JSON.stringify(Object.fromEntries(new FormData(e.target).entries())) });
+            closeModal(); toast("Audit decision recorded"); renderVerifications();
+          } catch (err) { toast(err.message, "error"); }
+        };
+      };
+    });
+    document.querySelectorAll("[data-ver-disp]").forEach((b) => {
+      b.onclick = () => {
+        const cid = Number(b.dataset.verDisp);
+        openModal(`Flag Problem / Dispute — Review #${cid}`, `<form id="vdisp-form" class="form-grid">
+          <label class="full">Raised By *<input name="challenger" required value="${esc(STATE.user.id)}" /></label>
+          <label class="full">Reason (automatically pauses all linked escrow payouts) *<textarea name="reason" required></textarea></label>
+          <div class="full actions"><button class="btn danger" type="submit">Open Dispute &amp; Pause Escrow</button></div>
+        </form>`);
+        $("#vdisp-form").onsubmit = async (e) => {
+          e.preventDefault();
+          await api(`/api/verifications/${cid}/dispute`, { method: "POST", body: JSON.stringify(Object.fromEntries(new FormData(e.target).entries())) });
+          closeModal(); toast("Dispute flagged — linked payouts paused!", "error"); renderVerifications();
+        };
+      };
+    });
+    document.querySelectorAll("[data-ver-res]").forEach((b) => {
+      b.onclick = () => {
+        const cid = Number(b.dataset.verRes);
+        openModal(`Admin Dispute Resolution — Review #${cid}`, `<form id="vres-form" class="form-grid">
+          <label>Final Decision<select name="final_decision"><option value="approved">Approve &amp; Unfreeze Payouts</option><option value="rejected">Reject Claim</option><option value="needs_more_evidence">Request More Proof</option></select></label>
+          <label>Resolver *<input name="resolver" required value="${esc(STATE.user.id)}" /></label>
+          <label class="full">Resolution Notes *<textarea name="resolution_notes" required></textarea></label>
+          <div class="full actions"><button class="btn primary" type="submit">Publish Resolution</button></div>
+        </form>`);
+        $("#vres-form").onsubmit = async (e) => {
+          e.preventDefault();
+          try {
+            await api(`/api/verifications/${cid}/resolve`, { method: "POST", body: JSON.stringify(Object.fromEntries(new FormData(e.target).entries())) });
+            closeModal(); toast("Dispute resolved"); renderVerifications();
+          } catch (err) { toast(err.message, "error"); }
+        };
+      };
+    });
+  }
+
 })();
