@@ -466,6 +466,371 @@ def seed(force: bool = False) -> None:
         SEED_ACTOR,
     )
 
+    # 5. Illustrative End-to-End Pilot Projects (Explicitly Labelled Demo Pilots!)
+    p1 = projects.create_project(
+        {
+            "name": "Nakuru Maize Hermetic Storage & Moisture Programme [Demo Pilot]",
+            "objective": "Reduce cooperative maize storage losses from 18.5% baseline to <=8.0% across 250 tonnes using triple-layer hermetic bags, pre-sealing moisture verification, and outcome-verified escrow payouts.",
+            "country": "Kenya",
+            "region": "Nakuru",
+            "commodity": "Maize",
+            "lead_organisation": org_coop["name"],
+            "funder_organisation": org_funder["name"],
+            "verifier_organisation": org_verifier["name"],
+            "intervention_id": iv_hermetic["id"],
+            "budget": 18000,
+            "currency": "USD",
+            "baseline_loss_pct": 18.5,
+            "target_loss_pct": 8.0,
+            "start_date": "2026-07-01",
+            "end_date": "2026-12-31",
+            "status": "active",
+            "approvers": ["funder@impactfund.org", "verifier@assurance-ea.org"],
+        },
+        SEED_ACTOR,
+    )
+
+    p2 = projects.create_project(
+        {
+            "name": "Nyandarua Potato Ventilated Crate & Grading Programme [Demo Pilot]",
+            "objective": "Cut skin abrasion and transit rotting by 40% across 120 tonnes of Shangi potatoes using standardised 50kg ventilated crates, packhouse sorting, and verifiable handover records.",
+            "country": "Kenya",
+            "region": "Nyandarua",
+            "commodity": "Irish Potatoes",
+            "lead_organisation": org_potato["name"],
+            "funder_organisation": org_funder["name"],
+            "verifier_organisation": org_verifier["name"],
+            "intervention_id": iv_crates["id"],
+            "budget": 14500,
+            "currency": "USD",
+            "baseline_loss_pct": 22.0,
+            "target_loss_pct": 12.0,
+            "start_date": "2026-08-15",
+            "end_date": "2027-02-28",
+            "status": "active",
+            "approvers": ["funder@impactfund.org", "verifier@assurance-ea.org"],
+        },
+        SEED_ACTOR,
+    )
+
+    p3 = projects.create_project(
+        {
+            "name": "Kumasi Tomato Cool-Chain & Market Loss Reduction [Demo Pilot]",
+            "objective": "Extend marketable tomato shelf life from 3 to 8 days at Ashanti aggregation hubs using shaded collection bays, evaporative cooling chambers, and rigid market crates.",
+            "country": "Ghana",
+            "region": "Ashanti",
+            "commodity": "Tomatoes",
+            "lead_organisation": org_ghana["name"],
+            "funder_organisation": org_funder["name"],
+            "verifier_organisation": org_verifier["name"],
+            "intervention_id": iv_zecc["id"],
+            "budget": 9500,
+            "currency": "USD",
+            "baseline_loss_pct": 24.0,
+            "target_loss_pct": 13.5,
+            "start_date": "2026-09-01",
+            "end_date": "2027-03-31",
+            "status": "active",
+            "approvers": ["funder@impactfund.org", "verifier@assurance-ea.org"],
+        },
+        SEED_ACTOR,
+    )
+
+    # Operational Issues (1 resolved on P1, 1 active on P2 so issue tracking is immediately live)
+    projects.add_operational_issue(
+        p1["id"],
+        {
+            "severity": "medium",
+            "summary": "Initial batch of 40 bags arrived from farmers at 14.2% moisture (above 13.0% hermetic limit).",
+            "mitigation": "Hold bags at Molo drying pad for 18 additional hours on tarpaulins before sealing.",
+        },
+        SEED_ACTOR,
+    )
+    projects.resolve_operational_issue(
+        p1["id"],
+        1,
+        "Re-tested all 40 bags at 12.4% moisture on calibrated meter before hermetic sealing.",
+        SEED_ACTOR,
+    )
+    projects.add_operational_issue(
+        p2["id"],
+        {
+            "severity": "high",
+            "summary": "Two wholesale transporters delayed empty crate return from Wakulima Market by 48 hours.",
+            "mitigation": "Activated crate return deposit ledger and assigned hub dispatch clerk to scan crates on return.",
+        },
+        SEED_ACTOR,
+    )
+
+    # 6. Lots & Supply-Chain Event Timelines
+    lot1 = traceability.create_lot(
+        {
+            "code": "LOT-NK-MZ-2026-001",
+            "commodity": "Maize",
+            "variety": "H614D",
+            "quantity": 10000,
+            "unit": "kg",
+            "origin": "Molo Cooperative Aggregation Hub, Nakuru",
+            "current_location": "Nakuru Hermetic Warehouse Bay 2",
+            "owner": org_coop["name"],
+            "quality_grade": "Grade A",
+            "project_id": p1["id"],
+        },
+        SEED_ACTOR,
+    )
+    traceability.append_lot_event(
+        lot1["id"],
+        {
+            "event_type": "quality_inspected",
+            "location": "Molo Aggregation Hub",
+            "quantity": 10000,
+            "unit": "kg",
+            "actor": "Peter Kamau (Field Officer)",
+            "notes": "Pre-storage drying verified at 12.4% moisture (meets <=13.0% hermetic prerequisite).",
+            "sensor_snapshot": {"moisture_content_pct": 12.4, "temperature_c": 21.8},
+        },
+        SEED_ACTOR,
+    )
+    traceability.append_lot_event(
+        lot1["id"],
+        {
+            "event_type": "intervention_applied",
+            "location": "Nakuru Hermetic Warehouse Bay 2",
+            "quantity": 10000,
+            "unit": "kg",
+            "actor": "Peter Kamau (Field Officer)",
+            "notes": "Sealed in 200 triple-layer hermetic 50kg bags on raised wooden pallets.",
+        },
+        SEED_ACTOR,
+    )
+
+    lot2 = traceability.create_lot(
+        {
+            "code": "LOT-NY-PT-2026-014",
+            "commodity": "Irish Potatoes",
+            "variety": "Shangi",
+            "quantity": 5000,
+            "unit": "kg",
+            "origin": "Ol Kalou Farm Cluster, Nyandarua",
+            "current_location": "Wakulima Wholesale Receiving Bay, Nairobi",
+            "owner": org_potato["name"],
+            "quality_grade": "Grade A",
+            "project_id": p2["id"],
+        },
+        SEED_ACTOR,
+    )
+    traceability.append_lot_event(
+        lot2["id"],
+        {
+            "event_type": "shipment_dispatched",
+            "location": "Ol Kalou Packhouse",
+            "quantity": 5000,
+            "unit": "kg",
+            "actor": "Rift Logistics Fleet #02",
+            "notes": "Loaded in 100 ventilated 50kg rigid crates (zero overstuffed sacks).",
+        },
+        SEED_ACTOR,
+    )
+    traceability.append_lot_event(
+        lot2["id"],
+        {
+            "event_type": "loss_recorded",
+            "location": "Wakulima Wholesale Receiving Bay, Nairobi",
+            "quantity": 380,
+            "unit": "kg",
+            "actor": "Market Inspector Njoroge",
+            "notes": "Minor transit bruising weighed transparently on calibrated scale (7.6% vs 22% baseline).",
+        },
+        SEED_ACTOR,
+    )
+
+    lot3 = traceability.create_lot(
+        {
+            "code": "LOT-GH-TM-2026-008",
+            "commodity": "Tomatoes",
+            "variety": "Rio Grande",
+            "quantity": 2500,
+            "unit": "kg",
+            "origin": "Offinso North Growers, Ashanti",
+            "current_location": "Kumasi Shaded Cool Chamber Bay 1",
+            "owner": org_ghana["name"],
+            "quality_grade": "Grade A",
+            "project_id": p3["id"],
+        },
+        SEED_ACTOR,
+    )
+    traceability.append_lot_event(
+        lot3["id"],
+        {
+            "event_type": "storage_started",
+            "location": "Kumasi Shaded Cool Chamber Bay 1",
+            "quantity": 2500,
+            "unit": "kg",
+            "actor": "Kwame Boateng (Hub Lead)",
+            "notes": "Sorted into 100 ventilated plastic crates and placed inside pre-wetted evaporative cool chamber.",
+            "sensor_snapshot": {"temperature_c": 19.5, "relative_humidity_pct": 88.0},
+        },
+        SEED_ACTOR,
+    )
+
+    # 7. Multi-Dimensional Loss Assessments (Illustrative Demo Records)
+    for la in [
+        {
+            "project_id": p1["id"],
+            "lot_id": lot1["id"],
+            "commodity": "Maize",
+            "variety": "H614D",
+            "stage": "storage",
+            "country": "Kenya",
+            "region": "Nakuru",
+            "initial_quantity": 10000,
+            "remaining_quantity": 8150,
+            "unit": "kg",
+            "quality_grade_before": "Grade A",
+            "quality_grade_after": "Grade B",
+            "quality_deterioration_notes": "Baseline woven-sack storage: weevil damage & discolouration (illustrative pilot baseline).",
+            "estimated_value_loss": 890,
+            "currency": "USD",
+            "stage_duration_hours": 2880,
+            "method": "direct_measurement",
+            "provenance_class": "synthetic",
+            "cause": "Storage weevils (Sitophilus zeamais) & moisture ingress",
+            "destination_of_loss": "Animal feed (downgraded)",
+            "uncertainty_pct": 5.0,
+            "evidence_ids": [ev1["id"], ev2["id"]],
+        },
+        {
+            "project_id": p2["id"],
+            "lot_id": lot2["id"],
+            "commodity": "Irish Potatoes",
+            "variety": "Shangi",
+            "stage": "transport",
+            "country": "Kenya",
+            "region": "Nyandarua",
+            "initial_quantity": 5000,
+            "remaining_quantity": 3900,
+            "unit": "kg",
+            "quality_grade_before": "Grade A",
+            "quality_grade_after": "Grade C",
+            "quality_deterioration_notes": "Baseline overstuffed sack transit: severe skin abrasion & soft rot (illustrative baseline aligned with IFPRI 2025).",
+            "estimated_value_loss": 540,
+            "currency": "USD",
+            "stage_duration_hours": 18,
+            "method": "direct_measurement",
+            "provenance_class": "synthetic",
+            "cause": "Mechanical bruising & overstuffed sacks during loading/transport",
+            "destination_of_loss": "Discarded / compost",
+            "uncertainty_pct": 6.5,
+            "evidence_ids": [ev3["id"]],
+        },
+        {
+            "project_id": p3["id"],
+            "lot_id": lot3["id"],
+            "commodity": "Tomatoes",
+            "variety": "Rio Grande",
+            "stage": "aggregation",
+            "country": "Ghana",
+            "region": "Ashanti",
+            "initial_quantity": 2500,
+            "remaining_quantity": 1925,
+            "unit": "kg",
+            "quality_grade_before": "Grade A",
+            "quality_grade_after": "Grade B",
+            "estimated_value_loss": 410,
+            "currency": "USD",
+            "stage_duration_hours": 36,
+            "method": "survey_reported",
+            "provenance_class": "synthetic",
+            "cause": "Ambient heat exposure & wooden-crate crushing",
+            "destination_of_loss": "Discounted paste processing",
+            "uncertainty_pct": 10.0,
+            "evidence_ids": [ev5["id"]],
+        },
+    ]:
+        loss_diagnosis.create_loss_assessment(la, SEED_ACTOR)
+
+    # 8. Sensors & Observations (including 1 flagged anomaly for review workflow)
+    dev1 = observations.create_device(
+        {
+            "device_uid": "SENS-NK-MOIST-01",
+            "name": "Nakuru Bay 2 Grain Moisture Sensor",
+            "device_type": "iot_sensor",
+            "observed_property": "moisture_content",
+            "unit": "%",
+            "location": "Nakuru Hermetic Warehouse Bay 2",
+            "project_id": p1["id"],
+            "lot_id": lot1["id"],
+            "calibration_ref": "KEBS-CAL-2026-119",
+            "calibrated_at": "2026-09-01",
+            "min_valid_value": 6.0,
+            "max_valid_value": 24.0,
+        },
+        SEED_ACTOR,
+    )
+    dev2 = observations.create_device(
+        {
+            "device_uid": "SENS-NY-TEMP-02",
+            "name": "Ol Kalou Packhouse Cold-Bay Probe",
+            "device_type": "iot_sensor",
+            "observed_property": "temperature",
+            "unit": "C",
+            "location": "Ol Kalou Packhouse",
+            "project_id": p2["id"],
+            "lot_id": lot2["id"],
+            "calibration_ref": "KEBS-CAL-2026-204",
+            "calibrated_at": "2026-09-10",
+            "min_valid_value": 4.0,
+            "max_valid_value": 28.0,
+        },
+        SEED_ACTOR,
+    )
+    observations.create_observation(
+        {
+            "device_id": dev1["id"],
+            "project_id": p1["id"],
+            "lot_id": lot1["id"],
+            "subject": "LOT-NK-MZ-2026-001",
+            "property": "moisture_content",
+            "value": 12.4,
+            "unit": "%",
+            "method": "iot_sensor",
+            "location": "Nakuru Bay 2",
+            "observer": "SENS-NK-MOIST-01",
+            "uncertainty": 0.3,
+        },
+        SEED_ACTOR,
+    )
+    observations.create_observation(
+        {
+            "device_id": dev2["id"],
+            "project_id": p2["id"],
+            "lot_id": lot2["id"],
+            "subject": "LOT-NY-PT-2026-014",
+            "property": "temperature",
+            "value": 58.1,
+            "unit": "F",  # Automatically normalized to 14.5 C!
+            "method": "iot_sensor",
+            "location": "Ol Kalou Packhouse",
+            "observer": "SENS-NY-TEMP-02",
+        },
+        SEED_ACTOR,
+    )
+    observations.create_observation(
+        {
+            "device_id": dev1["id"],
+            "project_id": p1["id"],
+            "lot_id": lot1["id"],
+            "subject": "LOT-NK-MZ-2026-001 (Probe Calibration Check)",
+            "property": "moisture_content",
+            "value": 42.5,
+            "unit": "%",
+            "method": "iot_sensor",
+            "location": "Nakuru Bay 2",
+            "observer": "SENS-NK-MOIST-01",
+        },
+        SEED_ACTOR,
+    )
+
 
 
 if __name__ == "__main__":
