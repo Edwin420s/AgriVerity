@@ -3616,4 +3616,286 @@
     });
   }
 
+  // ── VIEW 14: ORGANISATION, TEAM, INTEGRATIONS, BACKUPS & ACTIVITY LOG ───────
+  async function renderGovernance() {
+    const [orgs, users, roles, audit, outbox, webhooks, backups] = await Promise.all([
+      api("/api/organisations"),
+      api("/api/users"),
+      api("/api/auth/roles"),
+      api("/api/audit?limit=40"),
+      api("/api/outbox?limit=30"),
+      api("/api/webhooks"),
+      api("/api/admin/backups"),
+    ]);
+    const tab = STATE.subTabs.governance || "orgs";
+
+    $("#app-root").innerHTML = `
+      <div class="page-head">
+        <div><h1>Organisation, Team &amp; Platform Administration</h1><p>Manage partner organisations, team member access roles, external partner alerts, live verified data backups, and the complete activity log.</p></div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button class="btn" id="btn-run-backup">💾 Create Live Backup</button>
+          <button class="btn" id="btn-proc-outbox">⚡ Send Queued Alerts</button>
+          <button class="btn" id="btn-new-wh">＋ Add Partner Alert</button>
+          <button class="btn" id="btn-new-user">＋ Add Team Member</button>
+          <button class="btn primary" id="btn-new-org">＋ Add Organisation</button>
+        </div>
+      </div>
+
+      <div class="seg-tabs">
+        <button class="${tab === "orgs" ? "active" : ""}" data-gov-tab="orgs">Organisations &amp; Team (${orgs.length} / ${users.length})</button>
+        <button class="${tab === "webhooks" ? "active" : ""}" data-gov-tab="webhooks">Partner Alerts &amp; Queue (${webhooks.length})</button>
+        <button class="${tab === "backups" ? "active" : ""}" data-gov-tab="backups">Live Data Backups (${backups.length})</button>
+        <button class="${tab === "audit" ? "active" : ""}" data-gov-tab="audit">Activity Log (${audit.length})</button>
+      </div>
+
+      ${tab === "orgs" ? `
+        <div class="panel">
+          <div class="panel-head"><h2>Team Members &amp; Access Roles (${users.length})</h2></div>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Name &amp; Email</th><th>Organisation</th><th>Role</th><th>Status</th><th>Action</th></tr></thead>
+            <tbody>${users.map((u) => `<tr>
+              <td><b>${esc(u.full_name)}</b><div class="small muted">${esc(u.email)}</div></td>
+              <td class="small">${esc(u.organisation_name || "Independent")}</td>
+              <td>${statusPill(u.role)}</td>
+              <td>${u.active ? `<span class="pill">Active</span>` : `<span class="pill red">Deactivated</span>`}</td>
+              <td><button class="btn sm" data-edit-user="${u.id}">Edit Role / Status</button></td>
+            </tr>`).join("")}</tbody>
+          </table></div>
+        </div>
+        <div class="grid-2">
+          <div class="panel">
+            <h2>Partner Organisations (${orgs.length})</h2>
+            <div class="table-wrap"><table>
+              <thead><tr><th>Organisation</th><th>Type</th><th>Location</th><th>Treasury ID</th></tr></thead>
+              <tbody>${orgs.map((o) => `<tr><td><b>${esc(o.name)}</b></td><td>${statusPill(o.org_type)}</td><td class="small">${esc(o.region ? `${o.region}, ${o.country}` : o.country)}</td><td class="mono small">${shortHash(o.stellar_treasury_address)}</td></tr>`).join("")}</tbody>
+            </table></div>
+          </div>
+          <div class="panel">
+            <h2>Role Capabilities Overview</h2>
+            <div class="table-wrap"><table>
+              <thead><tr><th>Role</th><th>Allowed Responsibilities</th></tr></thead>
+              <tbody>${Object.entries(roles.matrix).map(([r, perms]) => `<tr><td><b>${esc(humanLabel(r))}</b></td><td class="small">${esc(perms.map(humanLabel).join(" · "))}</td></tr>`).join("")}</tbody>
+            </table></div>
+          </div>
+        </div>
+      ` : tab === "webhooks" ? `
+        <div class="panel">
+          <h2>External Partner Notification Endpoints (${webhooks.length})</h2>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Integration Name &amp; Endpoint</th><th>Subscribed Events</th><th>Deliveries</th><th>Action</th></tr></thead>
+            <tbody>${webhooks.map((w) => `<tr><td><b>${esc(w.name)}</b><div class="mono small muted">${esc(w.target_url)}</div></td><td class="small">${esc((w.event_types || []).join(", "))}</td><td>${w.delivery_count}</td><td><button class="btn sm danger" data-del-wh="${w.id}">Remove</button></td></tr>`).join("") || `<tr><td colspan="4" class="empty">No external partner alerts configured yet.</td></tr>`}</tbody>
+          </table></div>
+        </div>
+        <div class="panel">
+          <h2>Outbound Notification Queue (Latest 30)</h2>
+          <div class="table-wrap"><table>
+            <thead><tr><th>ID</th><th>Event</th><th>Record</th><th>Status</th><th>Attempts</th><th>Created</th></tr></thead>
+            <tbody>${outbox.map((e) => `<tr><td>#${e.id}</td><td class="small"><b>${esc(humanLabel(e.event_type.replaceAll(".", "_")))}</b></td><td>${esc(humanLabel(e.aggregate_type))} #${e.aggregate_id ?? ""}</td><td>${statusPill(e.status)}</td><td>${e.attempts}</td><td class="small">${fmtDate(e.created_at)}</td></tr>`).join("")}</tbody>
+          </table></div>
+        </div>
+      ` : tab === "backups" ? `
+        <div class="panel">
+          <h2>Verified Live Data Backups (${backups.length})</h2>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Snapshot File</th><th>Size</th><th>Integrity Check</th><th>Verification Fingerprint</th></tr></thead>
+            <tbody>${backups.map((b) => `<tr><td class="mono small">${esc(b.filename)}</td><td class="small">${fmtNum(b.size_bytes / 1024, 1)} KB</td><td>${statusPill(b.integrity_check)}</td><td class="mono small">${shortHash(b.sha256_digest)}${copyBtn(b.sha256_digest)}</td></tr>`).join("") || `<tr><td colspan="4" class="empty">Click "Create Live Backup" above to capture an integrity-verified snapshot of all records.</td></tr>`}</tbody>
+          </table></div>
+        </div>
+      ` : `
+        <div class="panel">
+          <h2>Append-Only Activity Log (Latest 40)</h2>
+          <div class="table-wrap"><table>
+            <thead><tr><th>ID</th><th>Actor</th><th>Action</th><th>Record</th><th>Summary</th><th>Timestamp</th></tr></thead>
+            <tbody>${audit.map((a) => `<tr><td>#${a.id}</td><td class="small">${esc(a.actor)}</td><td>${statusPill(a.action)}</td><td>${esc(humanLabel(a.entity_type))} #${a.entity_id ?? ""}</td><td class="small muted">${esc(JSON.stringify(a.detail)).slice(0, 110)}</td><td class="small">${fmtDate(a.created_at)}</td></tr>`).join("")}</tbody>
+          </table></div>
+        </div>
+      `}
+    `;
+
+    document.querySelectorAll("[data-gov-tab]").forEach((b) => {
+      b.onclick = () => { STATE.subTabs.governance = b.dataset.govTab; renderGovernance(); };
+    });
+    document.querySelectorAll("[data-edit-user]").forEach((b) => {
+      b.onclick = () => {
+        const usr = users.find((x) => x.id === Number(b.dataset.editUser));
+        openModal(`Edit Team Member — ${usr.full_name}`, `<form id="edit-usr-form" class="form-grid">
+          <label class="full">Full Name<input name="full_name" value="${esc(usr.full_name)}" required /></label>
+          <label>Role<select name="role">${["admin","reviewer","funder","project_manager","analyst","field_officer","viewer"].map((r) => `<option value="${r}" ${usr.role === r ? "selected" : ""}>${esc(humanLabel(r))}</option>`).join("")}</select></label>
+          <label>Organisation<select name="org_id"><option value="">Independent</option>${orgs.map((o) => `<option value="${o.id}" ${usr.org_id === o.id ? "selected" : ""}>${esc(o.name)}</option>`).join("")}</select></label>
+          <label class="full">Account Status<select name="active"><option value="true" ${usr.active ? "selected" : ""}>Active</option><option value="false" ${!usr.active ? "selected" : ""}>Deactivated</option></select></label>
+          <div class="full actions"><button class="btn primary" type="submit">Save Changes</button></div>
+        </form>`);
+        $("#edit-usr-form").onsubmit = async (e) => {
+          e.preventDefault();
+          try {
+            const d = Object.fromEntries(new FormData(e.target).entries());
+            d.org_id = d.org_id === "" ? null : Number(d.org_id);
+            d.active = d.active === "true";
+            await api(`/api/users/${usr.id}`, { method: "PATCH", body: JSON.stringify(d) });
+            closeModal(); toast("Team member updated"); renderGovernance();
+          } catch (err) { toast(err.message, "error"); }
+        };
+      };
+    });
+    $("#btn-new-user").onclick = () => {
+      openModal("Add Team Member", `<form id="new-usr-form" class="form-grid">
+        <label class="full">Full Name *<input name="full_name" required placeholder="e.g., Mary Akinyi" /></label>
+        <label class="full">Work Email *<input name="email" type="email" required placeholder="mary@cooperative.org" /></label>
+        <label class="full">Temporary Password (min 8 chars) *<input name="password" type="password" required minlength="8" placeholder="Assign initial password" /></label>
+        <label>Role<select name="role">${["project_manager","field_officer","analyst","reviewer","funder","viewer","admin"].map((r) => `<option value="${r}">${esc(humanLabel(r))}</option>`).join("")}</select></label>
+        <label>Organisation<select name="org_id"><option value="">Independent</option>${orgs.map((o) => `<option value="${o.id}">${esc(o.name)}</option>`).join("")}</select></label>
+        <div class="full actions"><button class="btn primary" type="submit">Create Member Account</button></div>
+      </form>`);
+      $("#new-usr-form").onsubmit = async (e) => {
+        e.preventDefault();
+        try {
+          const d = Object.fromEntries(new FormData(e.target).entries());
+          d.org_id = d.org_id === "" ? null : Number(d.org_id);
+          await api("/api/auth/register", { method: "POST", body: JSON.stringify(d) });
+          closeModal(); toast("Team member added"); STATE.subTabs.governance = "orgs"; renderGovernance();
+        } catch (err) { toast(err.message, "error"); }
+      };
+    };
+    $("#btn-run-backup").onclick = async () => {
+      try {
+        const res = await api("/api/admin/backups", { method: "POST" });
+        toast(`Backup ${res.filename} created (${humanLabel(res.integrity_check)})`);
+        STATE.subTabs.governance = "backups";
+        renderGovernance();
+      } catch (err) { toast(err.message, "error"); }
+    };
+    $("#btn-proc-outbox").onclick = async () => {
+      const res = await api("/api/outbox/process", { method: "POST" });
+      toast(`Processed ${res.processed_events} queued events (${res.matched_webhook_deliveries} partner alerts matched)`);
+      STATE.subTabs.governance = "webhooks";
+      renderGovernance();
+    };
+    $("#btn-new-wh").onclick = () => {
+      openModal("Add Partner Notification Endpoint", `<form id="wh-form" class="form-grid">
+        <label>Partner / Integration Name *<input name="name" required placeholder="Cooperative ERP Sync" /></label>
+        <label>Destination URL (HTTPS) *<input name="target_url" required value="https://example.org/webhooks/agriverity" /></label>
+        <label class="full">Events to Deliver (comma-separated, or *)<input name="event_types" value="milestone.released,verification.approved,observation.flagged" /></label>
+        <div class="full actions"><button class="btn primary" type="submit">Create Alert Endpoint</button></div>
+      </form>`);
+      $("#wh-form").onsubmit = async (e) => {
+        e.preventDefault();
+        try {
+          const d = Object.fromEntries(new FormData(e.target).entries());
+          d.event_types = d.event_types.split(",").map((x) => x.trim()).filter(Boolean);
+          const res = await api("/api/webhooks", { method: "POST", body: JSON.stringify(d) });
+          openModal("Partner Alert Created — Save Signing Key", `<div class="notice success"><b>Verification Secret (shown once):</b><div class="mono" style="margin-top:6px">${esc(res.signing_secret)}</div></div>`);
+          STATE.subTabs.governance = "webhooks";
+          renderGovernance();
+        } catch (err) { toast(err.message, "error"); }
+      };
+    };
+    document.querySelectorAll("[data-del-wh]").forEach((b) => {
+      b.onclick = async () => {
+        await api(`/api/webhooks/${b.dataset.delWh}`, { method: "DELETE" });
+        toast("Partner alert removed"); renderGovernance();
+      };
+    });
+    $("#btn-new-org").onclick = () => {
+      openModal("Register Partner Organisation", `<form id="org-form" class="form-grid">
+        <label>Organisation Name *<input name="name" required /></label>
+        <label>Type<select name="org_type">${["cooperative","ngo","research_institute","funder","verifier","food_processor","storage_operator","logistics","government","insurer"].map((t) => `<option value="${t}">${esc(humanLabel(t))}</option>`).join("")}</select></label>
+        <label>Country<input name="country" placeholder="Kenya" /></label>
+        <label>Region<input name="region" /></label>
+        <label class="full">Treasury Settlement Account ID (Optional)<input name="stellar_treasury_address" /></label>
+        <div class="full actions"><button class="btn primary" type="submit">Register Organisation</button></div>
+      </form>`);
+      $("#org-form").onsubmit = async (e) => {
+        e.preventDefault();
+        try {
+          await api("/api/organisations", { method: "POST", body: JSON.stringify(Object.fromEntries(new FormData(e.target).entries())) });
+          closeModal(); toast("Organisation registered"); renderGovernance();
+        } catch (err) { toast(err.message, "error"); }
+      };
+    };
+  }
+
+  const VIEW_HANDLERS = {
+    overview: renderOverview,
+    evidence: renderEvidence,
+    losses: renderLosses,
+    interventions: renderInterventions,
+    projects: renderProjects,
+    lots: renderLots,
+    observations: renderObservations,
+    catalog: renderCatalog,
+    evaluations: renderEvaluations,
+    verifications: renderVerifications,
+    finance: renderFinance,
+    stellar: renderStellarHub,
+    ai: renderAiAssistant,
+    offline: renderOffline,
+    governance: renderGovernance,
+  };
+
+  async function navigate(view) {
+    if (STATE.mode !== "app") return;
+    const cfg = roleCfg();
+    if (!cfg.views.includes(view)) {
+      toast(`That module is outside the "${cfg.title}" workspace scope.`, "error");
+      return;
+    }
+    STATE.view = view;
+    document.querySelectorAll("[data-nav]").forEach((b) => b.classList.toggle("active", b.dataset.nav === view));
+    const meta = NAV_CATALOG.find((x) => x.id === view);
+    const titleEl = $("#topbar-title");
+    if (titleEl && meta) titleEl.textContent = meta.label;
+    const root = $("#app-root");
+    if (root) root.innerHTML = `<div class="skeleton"></div>`;
+    try {
+      await VIEW_HANDLERS[view]();
+    } catch (err) {
+      if (STATE.mode === "app" && $("#app-root")) {
+        $("#app-root").innerHTML = `<div class="panel"><div class="notice danger">Error loading view: ${esc(err.message)}</div></div>`;
+      }
+    }
+  }
+  window._nav = navigate;
+
+  // Global keyboard shortcuts (Cmd/Ctrl+K in authenticated workspace; Esc closes modals)
+  document.addEventListener("keydown", (e) => {
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k" && STATE.mode === "app") {
+      e.preventDefault();
+      openCommandSearchModal();
+    }
+    if (e.key === "Escape") closeModal();
+  });
+  window.addEventListener("online", updateAppChrome);
+  window.addEventListener("offline", updateAppChrome);
+
+  // ── BOOTSTRAP: VERIFY JWT SESSION OR SHOW PUBLIC PORTAL ─────────────────────
+  async function boot() {
+    applyTheme(STATE.theme);
+    const hash = (window.location.hash || "").replace(/^#/, "").toLowerCase();
+    if (STATE.token) {
+      try {
+        const me = await api("/api/auth/me", { noRedirectOn401: true });
+        if (me && me.authenticated) {
+          STATE.user = me;
+          enterAuthenticatedWorkspace((ROLE_CONFIG[me.role] || ROLE_CONFIG.viewer).defaultView);
+          return;
+        }
+      } catch (_) {}
+      STATE.token = "";
+      localStorage.removeItem("av_jwt");
+    }
+    if (hash === "signin" || hash === "login") {
+      renderAuthScreen("login");
+      return;
+    }
+    if (hash === "signup" || hash === "register") {
+      renderAuthScreen("register");
+      return;
+    }
+    if (hash === "evidence") { enterPublicPortal("public-evidence"); return; }
+    if (hash === "contracts" || hash === "stellar") { enterPublicPortal("stellar-proof"); return; }
+    if (hash === "verify") { enterPublicPortal("verify"); return; }
+    enterPublicPortal("home");
+  }
+
+  boot();
 })();
