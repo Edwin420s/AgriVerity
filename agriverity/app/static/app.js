@@ -1998,4 +1998,297 @@
     }
   }
 
+  // ── VIEW 5: PROJECTS & MILESTONES ───────────────────────────────────────────
+  async function renderProjects() {
+    const [projs, agreements, verCases] = await Promise.all([
+      api("/api/projects"),
+      api("/api/funding-agreements"),
+      api("/api/verifications"),
+    ]);
+    const canManage = isWriteAllowed(["admin", "project_manager"]);
+    const canApprove = isWriteAllowed(["admin", "project_manager", "funder", "reviewer"]);
+    const canRelease = isWriteAllowed(["admin", "funder"]);
+    const isAdmin = STATE.user.role === "admin";
+
+    $("#app-root").innerHTML = `
+      ${STATE.user.role === "project_manager" ? roleBannerHtml(`<button class="btn-on-dark-solid" id="banner-new-proj">＋ Create Programme</button>`) : ""}
+      <div class="page-head">
+        <div><h1>Post-Harvest Programmes &amp; Milestones</h1><p>Version-locked targets, multi-party milestone sign-offs, outcome-verified payouts, site issue logs &amp; printable Executive Impact Reports.</p></div>
+        ${canManage ? `<button class="btn primary" id="btn-new-proj">＋ Create Programme</button>` : ""}
+      </div>
+      ${projs.map((p) => {
+        const agr = agreements.find((a) => a.project_id === p.id);
+        const issues = p.operational_issues || [];
+        return `<div class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>#${p.id} ${esc(p.name)} ${statusPill(p.status)}</h2>
+              <div class="small muted">${esc(p.commodity)} · ${esc(p.country)} ${esc(p.region)} · Lead: ${esc(p.lead_organisation)} · Plan <b>v${p.policy_version}</b> (Seal: <span class="mono">${shortHash(p.policy_hash)}</span>)</div>
+            </div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap">
+              ${canManage ? `<button class="btn sm" data-edit-pol="${p.id}">✎ Update Plan/Status</button><button class="btn sm" data-add-ms="${p.id}">＋ Milestone</button><button class="btn sm" data-add-issue="${p.id}">⚠ Log Issue</button>` : ""}
+              <button class="btn sm" type="button" data-auth-dl="/api/projects/${p.id}/impact-report?format=markdown" data-dl-name="agriverity-project-${p.id}-impact-report.md">⬇ Download Brief</button>
+              <button class="btn sm blue" data-impact-report="${p.id}">📄 Impact Report</button>
+            </div>
+          </div>
+          <p style="margin:0 0 12px">${esc(p.objective)}</p>
+          <div class="grid-3" style="margin-bottom:14px">
+            <div class="card-item" style="margin:0"><small class="muted">Budget</small><div><b>${fmtNum(p.budget, 0)} ${esc(p.currency)}</b></div></div>
+            <div class="card-item" style="margin:0"><small class="muted">Starting → Target Loss</small><div><b>${p.baseline_loss_pct ?? "—"}% → ${p.target_loss_pct ?? "—"}%</b></div></div>
+            <div class="card-item" style="margin:0"><small class="muted">Linked Escrow Pool</small><div>${agr ? `#${agr.id} · Funded ${fmtNum(agr.funded_amount, 0)} / ${fmtNum(agr.total_budget, 0)} ${esc(agr.asset_code)}` : "No escrow pool linked yet"}</div></div>
+          </div>
+          <h3>Payout Milestones (${p.milestones.length})</h3>
+          <div class="table-wrap"><table>
+            <thead><tr><th>#</th><th>Milestone</th><th>Amount</th><th>Payout Rule</th><th>Sign-Offs</th><th>Status</th><th>Actions</th></tr></thead>
+            <tbody>
+              ${p.milestones.map((m) => `<tr>
+                <td>${m.sequence_no}</td>
+                <td><b>${esc(m.title)}</b><div class="small muted">Recipient: ${esc(m.recipient_name || "—")} ${m.verification_case_id ? `· Independent Review #${m.verification_case_id}` : ""}</div></td>
+                <td>${fmtNum(m.amount, 0)} ${esc(m.currency)}${m.released_amount > 0 ? `<div class="small" style="color:var(--green)">Paid Out: ${fmtNum(m.released_amount, 0)}</div>` : ""}</td>
+                <td>${m.is_rbf ? `<span class="pill blue">Outcome-Verified</span>` : `<span class="pill gray">Deliverable</span>`}</td>
+                <td><b>${(m.approvals || []).length} / ${m.approval_threshold}</b><div class="small muted">${(m.approvals || []).map((a) => esc(a.approver)).join(", ")}</div></td>
+                <td>${statusPill(m.status)}</td>
+                <td style="white-space:nowrap">
+                  ${m.status === "released" ? `<span class="small muted">Paid Out ✓</span>` : m.status === "disputed" ? `
+                    ${isAdmin ? `<button class="btn sm blue" data-ms-unfreeze="${m.id}" data-ms-title="${esc(m.title)}">Resolve Freeze</button>` : `<span class="small muted">Frozen — Admin review</span>`}
+                  ` : `
+                    ${canApprove ? `<button class="btn sm" data-ms-approve="${m.id}" data-ms-title="${esc(m.title)}">✓ Approve</button>` : ""}
+                    ${canRelease && agr ? `<button class="btn sm primary" data-ms-release="${m.id}" data-agr-id="${agr.id}">Release Payout</button>` : ""}
+                    ${canApprove ? `<button class="btn sm danger" data-ms-dispute="${m.id}" data-ms-title="${esc(m.title)}">Freeze</button>` : ""}
+                    ${!canApprove && !canRelease ? `<span class="small muted">View only</span>` : ""}
+                  `}
+                </td>
+              </tr>`).join("") || `<tr><td colspan="7" class="empty">No milestones added yet.</td></tr>`}
+            </tbody>
+          </table></div>
+          ${issues.length ? `<h3 style="margin-top:12px">Field &amp; Site Issues (${issues.length})</h3>
+            ${issues.map((iss) => `<div class="card-item" style="display:flex;justify-content:space-between;align-items:center;gap:10px">
+              <div>${statusPill(iss.status)} <b>[${esc(humanLabel(iss.severity))}]</b> ${esc(iss.summary)}${iss.mitigation ? `<div class="small muted">Mitigation: ${esc(iss.mitigation)}</div>` : ""}${iss.resolution ? `<div class="small" style="color:var(--green)">Resolution: ${esc(iss.resolution)}</div>` : ""}</div>
+              ${canManage && iss.status === "open" ? `<button class="btn sm" data-res-issue="${p.id}:${iss.id}">Resolve</button>` : ""}
+            </div>`).join("")}` : ""}
+        </div>`;
+      }).join("") || `<div class="panel empty">No programmes yet.</div>`}
+    `;
+
+    const openProjModal = () => {
+      openModal("Create Agricultural Intervention Project", `<form id="proj-form" class="form-grid">
+        <label class="full">Project Name *<input name="name" required /></label>
+        <label class="full">Objective *<textarea name="objective" required></textarea></label>
+        <label>Commodity<input name="commodity" placeholder="Maize, Potatoes…" /></label>
+        <label>Country<input name="country" placeholder="Kenya" /></label>
+        <label>Region<input name="region" placeholder="Nakuru" /></label>
+        <label>Lead Organisation<input name="lead_organisation" value="${esc(STATE.user.organisation_name)}" /></label>
+        <label>Funder Organisation<input name="funder_organisation" /></label>
+        <label>Verifier Organisation<input name="verifier_organisation" /></label>
+        <label>Budget<input name="budget" type="number" step="any" value="15000" /></label>
+        <label>Currency<input name="currency" value="USDC" /></label>
+        <label>Baseline Loss (%)<input name="baseline_loss_pct" type="number" step="any" value="18" /></label>
+        <label>Target Loss (%)<input name="target_loss_pct" type="number" step="any" value="8" /></label>
+        <div class="full actions"><button class="btn primary" type="submit">Create Project</button></div>
+      </form>`);
+      $("#proj-form").onsubmit = async (e) => {
+        e.preventDefault();
+        const d = Object.fromEntries(new FormData(e.target).entries());
+        d.budget = Number(d.budget || 0);
+        d.baseline_loss_pct = d.baseline_loss_pct === "" ? null : Number(d.baseline_loss_pct);
+        d.target_loss_pct = d.target_loss_pct === "" ? null : Number(d.target_loss_pct);
+        await api("/api/projects", { method: "POST", body: JSON.stringify(d) });
+        closeModal(); toast("Project created & policy hashed"); refreshBadges(); renderProjects();
+      };
+    };
+    if ($("#btn-new-proj")) $("#btn-new-proj").onclick = openProjModal;
+    if ($("#banner-new-proj")) $("#banner-new-proj").onclick = openProjModal;
+
+    document.querySelectorAll("[data-edit-pol]").forEach((b) => {
+      b.onclick = () => {
+        const p = projs.find((x) => x.id === Number(b.dataset.editPol));
+        openModal(`Governance Update — Project #${p.id}`, `
+          <form id="pol-form" class="form-grid" style="margin-bottom:14px">
+            <h3 class="full">Bump Versioned Policy (Currently v${p.policy_version})</h3>
+            <label>Revised Budget<input name="budget" type="number" step="any" value="${p.budget}" /></label>
+            <label>Revised Target Loss (%)<input name="target_loss_pct" type="number" step="any" value="${p.target_loss_pct ?? ""}" /></label>
+            <label class="full">Policy Revision Notes<input name="notes" required placeholder="Approved mid-season update" /></label>
+            <div class="full actions"><button class="btn primary" type="submit">Bump Policy Version &amp; Re-Hash</button></div>
+          </form>
+          <hr style="border:0;border-top:1px solid var(--line);margin:12px 0" />
+          <form id="st-form" class="form-grid">
+            <h3 class="full">Transition Project Status</h3>
+            <label>New Status<select name="status">${["planning","active","paused","completed","cancelled"].map((s) => `<option value="${s}" ${p.status === s ? "selected" : ""}>${s}</option>`).join("")}</select></label>
+            <label>Transition Note<input name="notes" placeholder="Reason for status change" /></label>
+            <div class="full actions"><button class="btn blue" type="submit">Update Status</button></div>
+          </form>
+        `);
+        $("#pol-form").onsubmit = async (e) => {
+          e.preventDefault();
+          const d = Object.fromEntries(new FormData(e.target).entries());
+          d.budget = d.budget === "" ? null : Number(d.budget);
+          d.target_loss_pct = d.target_loss_pct === "" ? null : Number(d.target_loss_pct);
+          await api(`/api/projects/${p.id}/policy`, { method: "PATCH", body: JSON.stringify(d) });
+          closeModal(); toast("Policy version bumped & re-hashed"); renderProjects();
+        };
+        $("#st-form").onsubmit = async (e) => {
+          e.preventDefault();
+          try {
+            await api(`/api/projects/${p.id}/status`, { method: "PATCH", body: JSON.stringify(Object.fromEntries(new FormData(e.target).entries())) });
+            closeModal(); toast("Project status updated"); renderProjects();
+          } catch (err) { toast(err.message, "error"); }
+        };
+      };
+    });
+
+    document.querySelectorAll("[data-add-ms]").forEach((b) => {
+      b.onclick = () => {
+        const pid = Number(b.dataset.addMs);
+        const projAgrs = agreements.filter((a) => a.project_id === pid);
+        const projVers = verCases.filter((v) => !v.project_id || v.project_id === pid);
+        openModal(`Add Payout Milestone to Programme #${pid}`, `<form id="ms-form" class="form-grid">
+          <label class="full">Milestone Title *<input name="title" required placeholder="Phase 2 Verified Storage Loss Reduction Payout" /></label>
+          <label>Amount *<input name="amount" type="number" step="any" required value="5000" /></label>
+          <label>Currency<input name="currency" value="USD" /></label>
+          <label>Recipient Name<input name="recipient_name" placeholder="Nakuru Growers Cooperative" /></label>
+          <label>Linked Escrow Pool<select name="agreement_id"><option value="">Attach later</option>${projAgrs.map((a) => `<option value="${a.id}">#${a.id} — ${esc(a.title)}</option>`).join("")}</select></label>
+          <label>Sign-Offs Required<input name="approval_threshold" type="number" value="2" min="1" /></label>
+          <label>Linked Independent Review<select name="verification_case_id"><option value="">None (Deliverable Milestone)</option>${projVers.map((v) => `<option value="${v.id}">Review #${v.id} (${esc(humanLabel(v.status))} · ${v.baseline_loss_bps/100}% → ${v.achieved_loss_bps/100}%)</option>`).join("")}</select></label>
+          <label class="full"><input type="checkbox" name="is_rbf" style="width:auto;display:inline;margin-right:6px" /> Tie payout amount to verified harvest-loss reduction (Outcome-Based)</label>
+          <div class="full actions"><button class="btn primary" type="submit">Add Milestone</button></div>
+        </form>`);
+        $("#ms-form").onsubmit = async (e) => {
+          e.preventDefault();
+          const fd = new FormData(e.target);
+          const d = Object.fromEntries(fd.entries());
+          d.amount = Number(d.amount);
+          d.approval_threshold = Number(d.approval_threshold || 1);
+          d.is_rbf = fd.get("is_rbf") === "on";
+          d.agreement_id = d.agreement_id === "" ? null : Number(d.agreement_id);
+          d.verification_case_id = d.verification_case_id === "" ? null : Number(d.verification_case_id);
+          await api(`/api/projects/${pid}/milestones`, { method: "POST", body: JSON.stringify(d) });
+          closeModal(); toast("Payout milestone added"); renderProjects();
+        };
+      };
+    });
+
+    document.querySelectorAll("[data-ms-approve]").forEach((b) => {
+      b.onclick = () => {
+        const mid = Number(b.dataset.msApprove);
+        openModal(`Approve Milestone #${mid}: ${b.dataset.msTitle}`, `<form id="ms-app-form" class="form-grid">
+          <label class="full">Approver Identity *<input name="approver" required value="${esc(STATE.user.id)}" /></label>
+          <label class="full">Approval Rationale *<textarea name="rationale" required>Verified deliverable receipts, field inspection logs, and supporting evidence.</textarea></label>
+          <div class="full actions"><button class="btn primary" type="submit">Record Multi-Party Approval</button></div>
+        </form>`);
+        $("#ms-app-form").onsubmit = async (e) => {
+          e.preventDefault();
+          try {
+            await api(`/api/milestones/${mid}/approve`, { method: "POST", body: JSON.stringify(Object.fromEntries(new FormData(e.target).entries())) });
+            closeModal(); toast("Milestone approval recorded"); renderProjects();
+          } catch (err) { toast(err.message, "error"); }
+        };
+      };
+    });
+
+    document.querySelectorAll("[data-ms-release]").forEach((b) => {
+      b.onclick = async () => {
+        try {
+          const res = await api(`/api/milestones/${b.dataset.msRelease}/release?agreement_id=${b.dataset.agrId}`, { method: "POST" });
+          toast(`Released ${res.payout_amount} ${res.asset_code}! ${res.rbf_calculation ? res.rbf_calculation.reason : ""}`);
+          renderProjects(); refreshBadges();
+        } catch (err) { toast(err.message, "error"); }
+      };
+    });
+
+    document.querySelectorAll("[data-ms-dispute]").forEach((b) => {
+      b.onclick = () => {
+        const mid = Number(b.dataset.msDispute);
+        openModal(`Freeze / Dispute Milestone #${mid}`, `<form id="ms-disp-form" class="form-grid">
+          <label class="full">Reason for Payout Freeze *<textarea name="reason" required placeholder="Explain discrepancy or missing evidence…"></textarea></label>
+          <div class="full actions"><button class="btn danger" type="submit">Freeze Milestone Funds</button></div>
+        </form>`);
+        $("#ms-disp-form").onsubmit = async (e) => {
+          e.preventDefault();
+          try {
+            await api(`/api/milestones/${mid}/dispute`, { method: "POST", body: JSON.stringify(Object.fromEntries(new FormData(e.target).entries())) });
+            closeModal(); toast("Milestone frozen under dispute", "error"); renderProjects();
+          } catch (err) { toast(err.message, "error"); }
+        };
+      };
+    });
+
+    document.querySelectorAll("[data-ms-unfreeze]").forEach((b) => {
+      b.onclick = () => {
+        const mid = Number(b.dataset.msUnfreeze);
+        openModal(`Resolve Frozen Milestone #${mid}: ${b.dataset.msTitle}`, `<form id="ms-unfreeze-form" class="form-grid">
+          <label class="full">Resolution Action<select name="clear_dispute">
+            <option value="true">Clear Freeze &amp; Restore Milestone</option>
+            <option value="false">Uphold Dispute &amp; Reject Milestone</option>
+          </select></label>
+          <label class="full">Governance Resolution Notes *<textarea name="resolution_notes" required placeholder="Explain review outcome and supporting evidence checked…"></textarea></label>
+          <div class="full actions"><button class="btn primary" type="submit">Apply Resolution</button></div>
+        </form>`);
+        $("#ms-unfreeze-form").onsubmit = async (e) => {
+          e.preventDefault();
+          try {
+            const d = Object.fromEntries(new FormData(e.target).entries());
+            d.clear_dispute = d.clear_dispute === "true";
+            await api(`/api/milestones/${mid}/resolve-dispute`, { method: "POST", body: JSON.stringify(d) });
+            closeModal(); toast("Milestone dispute resolved"); renderProjects();
+          } catch (err) { toast(err.message, "error"); }
+        };
+      };
+    });
+
+    document.querySelectorAll("[data-add-issue]").forEach((b) => {
+      b.onclick = () => {
+        const pid = Number(b.dataset.addIssue);
+        openModal(`Log Operational Issue — Project #${pid}`, `<form id="iss-form" class="form-grid">
+          <label>Severity<select name="severity"><option value="low">low</option><option value="medium" selected>medium</option><option value="high">high</option><option value="critical">critical</option></select></label>
+          <label>Mitigation Plan<input name="mitigation" placeholder="Action owner & timeline" /></label>
+          <label class="full">Issue Summary *<textarea name="summary" required></textarea></label>
+          <div class="full actions"><button class="btn primary" type="submit">Log Issue</button></div>
+        </form>`);
+        $("#iss-form").onsubmit = async (e) => {
+          e.preventDefault();
+          await api(`/api/projects/${pid}/issues`, { method: "POST", body: JSON.stringify(Object.fromEntries(new FormData(e.target).entries())) });
+          closeModal(); toast("Operational issue logged"); renderProjects();
+        };
+      };
+    });
+
+    document.querySelectorAll("[data-res-issue]").forEach((b) => {
+      b.onclick = () => {
+        const [pid, iid] = b.dataset.resIssue.split(":");
+        openModal(`Resolve Operational Issue #${iid}`, `<form id="res-iss-form" class="form-grid">
+          <label class="full">Resolution Notes *<textarea name="resolution" required></textarea></label>
+          <div class="full actions"><button class="btn primary" type="submit">Mark Resolved</button></div>
+        </form>`);
+        $("#res-iss-form").onsubmit = async (e) => {
+          e.preventDefault();
+          await api(`/api/projects/${pid}/issues/${iid}/resolve`, { method: "POST", body: JSON.stringify(Object.fromEntries(new FormData(e.target).entries())) });
+          closeModal(); toast("Operational issue resolved"); renderProjects();
+        };
+      };
+    });
+
+    document.querySelectorAll("[data-impact-report]").forEach((b) => {
+      b.onclick = async () => {
+        const pid = b.dataset.impactReport;
+        const rep = await api(`/api/projects/${pid}/impact-report`);
+        openModal(`Auditable Impact Report — ${rep.project.name}`, `
+          <div class="actions" style="margin:0 0 12px">
+            <button class="btn sm" type="button" data-auth-dl="/api/projects/${pid}/impact-report?format=markdown" data-dl-name="agriverity-project-${pid}-impact-report.md">⬇ Download Report Brief</button>
+            <button class="btn sm primary" onclick="window.print()">🖨 Print / Save PDF</button>
+          </div>
+          <div class="notice ${rep.independently_verified ? "success" : ""}">
+            Independent Audit: <b>${rep.independently_verified ? "VERIFIED ✓" : "PENDING"}</b> · Accounting Books Balanced: <b>${rep.trial_balance.balanced ? "YES ✓" : "NO"}</b>
+          </div>
+          <p><b>Objective:</b> ${esc(rep.project.objective)}</p>
+          <p class="small"><b>Plan v${rep.project.policy_version} Seal:</b> <span class="mono">${shortHash(rep.project.policy_hash)}${copyBtn(rep.project.policy_hash)}</span></p>
+          <h3>Measured Outcomes (${rep.evaluations.length})</h3>
+          ${rep.evaluations.map((e) => `<div class="card-item"><b>${esc(e.indicator)}</b> (${esc(humanLabel(e.design))}): ${e.baseline_value}${esc(e.unit)} → <b>${e.followup_value}${esc(e.unit)}</b> · Net Financial Gain: <b>$${fmtNum(e.net_economic_benefit, 0)}</b> (ROI ${e.roi_pct ?? "—"}%)<div class="small muted">${esc(e.interpretation)}</div></div>`).join("") || `<p class="small muted">No outcomes measured yet.</p>`}
+          <h3>Tamper-Evident Audit Seals (${rep.stellar_commitments.length})</h3>
+          ${rep.stellar_commitments.map((c) => `<div class="card-item mono small">${esc(humanLabel(c.subject_type))} #${c.subject_id} · ${shortHash(c.digest)} · ${statusPill(c.chain_status)}</div>`).join("") || `<p class="small muted">No audit seals yet.</p>`}
+          <p class="small muted" style="margin-top:12px"><b>Disclosure:</b> ${esc(rep.limitations_disclosure)}</p>
+        `);
+      };
+    });
+  }
+
 })();
