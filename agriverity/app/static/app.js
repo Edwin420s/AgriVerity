@@ -1038,4 +1038,431 @@
   // DEDICATED SPLIT-SCREEN SIGN IN / CREATE ACCOUNT EXPERIENCE
   // ═══════════════════════════════════════════════════════════════════════════
 
+  async function renderAuthScreen(tab = "login") {
+    STATE.mode = "auth";
+    STATE.authTab = tab;
+    let orgs = STATE.publicOrgs || [];
+    if (!orgs.length) {
+      try {
+        orgs = await api("/api/public/organisations", { publicOnly: true });
+        STATE.publicOrgs = orgs;
+      } catch (_) {}
+    }
+
+    $("#root").innerHTML = `
+      <div class="auth-screen">
+        <aside class="auth-brand-pane">
+          <div>
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:12px">
+              <div class="brand-wrap" id="auth-back-brand">
+                <div class="brand-mark">${BRAND_SVG}</div>
+                <div>
+                  <div class="brand-name" style="color:#fff">Agri<span style="color:#95f2c4">Verity</span></div>
+                  <div class="brand-tag" style="color:rgba(220,247,232,0.75)">Role-Based Workspace</div>
+                </div>
+              </div>
+              <button class="btn sm" id="auth-back-public" style="background:rgba(255,255,255,0.12);color:#fff;border-color:rgba(255,255,255,0.25)">← Public Portal</button>
+            </div>
+
+            <h1>Choose Your Role in One Click</h1>
+            <p>Each demo role signs into its own tailored workspace with realistic data, clear actions, and role-based permissions.</p>
+
+            <div class="demo-roles-grid">
+              ${DEMO_ACCOUNTS.map((a, idx) => `
+                <button type="button" class="role-card-btn" data-demo-login="${idx}">
+                  <div class="rc-role">${esc(a.label)}</div>
+                  <div class="rc-name">${esc(a.name)}</div>
+                  <div class="rc-desc">${esc(a.desc)}</div>
+                </button>
+              `).join("")}
+            </div>
+          </div>
+
+          <div class="small" style="opacity:0.78;margin-top:24px;border-top:1px solid rgba(255,255,255,0.16);padding-top:14px">
+            Bank-grade password encryption · Instant sign-out protection · Role-scoped permissions · Complete audit history.
+          </div>
+        </aside>
+
+        <section class="auth-form-pane">
+          <div class="auth-card">
+            <div class="auth-tabs">
+              <button type="button" class="${tab === "login" ? "active" : ""}" id="tab-login">Sign In</button>
+              <button type="button" class="${tab === "register" ? "active" : ""}" id="tab-register">Create Account</button>
+            </div>
+
+            <div id="auth-error" class="notice danger hidden"></div>
+
+            ${tab === "login" ? `
+              <h2 style="margin:0 0 6px;font-size:21px">Welcome back</h2>
+              <p class="small muted" style="margin:0 0 18px">Sign in with your account credentials or pick any role card on the left.</p>
+              <form id="login-form" class="form-grid">
+                <label class="full">Work Email<input name="email" type="email" required value="admin@agriverity.org" autocomplete="email" /></label>
+                <label class="full">Password<input name="password" type="password" required value="AgriVerity2026!" autocomplete="current-password" /></label>
+                <div class="full" style="margin-top:4px"><button class="btn lg primary" style="width:100%" type="submit">Sign In to Workspace →</button></div>
+              </form>
+            ` : `
+              <h2 style="margin:0 0 6px;font-size:21px">Create your workspace account</h2>
+              <p class="small muted" style="margin:0 0 18px">Choose your operational role and organisation to enter your tailored workspace.</p>
+              <form id="register-form" class="form-grid">
+                <label class="full">Full Name *<input name="full_name" required placeholder="e.g., Jane Njeri" /></label>
+                <label class="full">Work Email *<input name="email" type="email" required placeholder="jane@cooperative.org" /></label>
+                <label class="full">Password (min 8 chars) *<input name="password" type="password" required minlength="8" placeholder="Create a strong password" /></label>
+                <label>Operational Role<select name="role">
+                  <option value="analyst">Research Analyst</option>
+                  <option value="project_manager">Project Manager</option>
+                  <option value="field_officer">Field Officer</option>
+                  <option value="reviewer">Independent Verifier</option>
+                  <option value="funder">Impact Funder</option>
+                  <option value="viewer">Read-Only Observer</option>
+                </select></label>
+                <label>Organisation<select name="org_id">
+                  <option value="">Independent</option>
+                  ${orgs.map((o) => `<option value="${o.id}">${esc(o.name)}</option>`).join("")}
+                </select></label>
+                <label class="full">Treasury Account ID (Optional)<input name="stellar_address" placeholder="Optional 56-character public account ID for payouts" /></label>
+                <div class="full" style="margin-top:4px"><button class="btn lg primary" style="width:100%" type="submit">Create Account &amp; Enter Workspace →</button></div>
+              </form>
+            `}
+          </div>
+        </section>
+      </div>
+    `;
+
+    const goBack = () => {
+      if (STATE.user && STATE.token) enterAuthenticatedWorkspace(STATE.view);
+      else enterPublicPortal("home");
+    };
+    $("#auth-back-public").onclick = goBack;
+    $("#auth-back-brand").onclick = goBack;
+    $("#tab-login").onclick = () => renderAuthScreen("login");
+    $("#tab-register").onclick = () => renderAuthScreen("register");
+
+    const showErr = (msg) => {
+      const el = $("#auth-error");
+      el.textContent = msg;
+      el.classList.remove("hidden");
+    };
+
+    const completeAuth = async (res, label) => {
+      STATE.token = res.access_token;
+      localStorage.setItem("av_jwt", res.access_token);
+      const me = await api("/api/auth/me", { noRedirectOn401: true });
+      STATE.user = me;
+      toast(`Signed in as ${me.name} (${label || me.role})`);
+      const targetView = (ROLE_CONFIG[me.role] || ROLE_CONFIG.viewer).defaultView;
+      enterAuthenticatedWorkspace(targetView);
+    };
+
+    document.querySelectorAll("[data-demo-login]").forEach((btn) => {
+      btn.onclick = async () => {
+        const acct = DEMO_ACCOUNTS[Number(btn.dataset.demoLogin)];
+        btn.disabled = true;
+        try {
+          const res = await api("/api/auth/login", {
+            method: "POST",
+            publicOnly: true,
+            body: JSON.stringify({ email: acct.email, password: acct.pass }),
+          });
+          await completeAuth(res, acct.label);
+        } catch (err) {
+          btn.disabled = false;
+          showErr(err.message);
+        }
+      };
+    });
+
+    if ($("#login-form")) {
+      $("#login-form").onsubmit = async (e) => {
+        e.preventDefault();
+        try {
+          const res = await api("/api/auth/login", {
+            method: "POST",
+            publicOnly: true,
+            body: JSON.stringify(Object.fromEntries(new FormData(e.target).entries())),
+          });
+          await completeAuth(res);
+        } catch (err) { showErr(err.message); }
+      };
+    }
+
+    if ($("#register-form")) {
+      $("#register-form").onsubmit = async (e) => {
+        e.preventDefault();
+        try {
+          const d = Object.fromEntries(new FormData(e.target).entries());
+          d.org_id = d.org_id ? Number(d.org_id) : null;
+          const res = await api("/api/auth/register", {
+            method: "POST",
+            publicOnly: true,
+            body: JSON.stringify(d),
+          });
+          await completeAuth(res);
+        } catch (err) { showErr(err.message); }
+      };
+    }
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  // EXPERIENCE B: AUTHENTICATED ROLE-BASED WORKSPACE (SIGNED IN)
+  // ═══════════════════════════════════════════════════════════════════════════
+
+  function enterAuthenticatedWorkspace(initialView) {
+    STATE.mode = "app";
+    const cfg = roleCfg();
+    STATE.view = cfg.views.includes(initialView) ? initialView : cfg.defaultView;
+    renderAppShell();
+    refreshBadges();
+    navigate(STATE.view);
+  }
+
+  function renderAppShell() {
+    const u = STATE.user;
+    const cfg = roleCfg();
+    const allowedSet = new Set(cfg.views);
+    const items = NAV_CATALOG.filter((n) => allowedSet.has(n.id));
+    const grouped = [];
+    for (const item of items) {
+      let g = grouped.find((x) => x.name === item.group);
+      if (!g) { g = { name: item.group, items: [] }; grouped.push(g); }
+      g.items.push(item);
+    }
+
+    const online = navigator.onLine && !STATE.offlineSimulated;
+
+    $("#root").innerHTML = `
+      <div class="app-shell">
+        <aside class="app-sidebar">
+          <div class="sidebar-head">
+            <div class="brand-wrap" id="app-brand">
+              <div class="brand-mark">${BRAND_SVG}</div>
+              <div>
+                <div class="brand-name">Agri<span>Verity</span></div>
+                <div class="brand-tag">${esc(cfg.title)}</div>
+              </div>
+            </div>
+          </div>
+
+          <nav class="sidebar-scroll" id="app-nav">
+            ${grouped.map((g) => `
+              <div class="nav-group">${esc(g.name)}</div>
+              ${g.items.map((it) => `
+                <button class="nav-btn ${STATE.view === it.id ? "active" : ""}" data-nav="${it.id}">
+                  <span class="nav-left">${ICONS[it.id] || ""}<span>${esc(it.label)}</span></span>
+                  ${it.badge ? `<span class="nav-badge" id="badge-${it.badge}">${it.badge === "offline" ? STATE.offlineQueue.length : (STATE.counts[it.badge] ?? "·")}</span>` : ""}
+                </button>
+              `).join("")}
+            `).join("")}
+          </nav>
+
+          <div class="profile-card">
+            <div class="profile-top">
+              <div class="avatar">${esc(initials(u.name))}</div>
+              <div class="profile-meta">
+                <div class="profile-name" title="${esc(u.name)}">${esc(u.name)}</div>
+                <div class="profile-org" title="${esc(u.organisation_name)}">${esc(u.organisation_name)}</div>
+              </div>
+            </div>
+            <div style="margin-bottom:10px;display:flex;align-items:center;justify-content:space-between;gap:6px">
+              <span class="pill ${cfg.badgeCls}">${esc(humanLabel(u.role))}</span>
+              <span class="small muted">Signed In ✓</span>
+            </div>
+            <div class="profile-btns">
+              <button class="btn sm" id="btn-switch-acct">Switch Role</button>
+              <button class="btn sm danger" id="btn-sign-out">Sign Out</button>
+            </div>
+          </div>
+        </aside>
+
+        <div class="app-main-wrap">
+          <header class="app-topbar">
+            <div class="topbar-left">
+              <div class="topbar-title" id="topbar-title">Workspace</div>
+              <span class="pill gray" id="topbar-org-pill">${esc(u.organisation_name)}</span>
+            </div>
+            <div class="topbar-right">
+              <button class="search-trigger" id="btn-cmd-search" type="button">
+                <span>Search records…</span><span class="kbd">⌘K</span>
+              </button>
+              ${["admin","funder","project_manager"].includes(u.role) ? `<button class="btn sm" id="btn-wallet-connect">${STATE.connectedWallet ? shortHash(STATE.connectedWallet) : "Settlement Account"}</button>` : ""}
+              <span class="pill ${online ? "" : "amber"}" id="conn-pill">${online ? `<span class="pulse-dot"></span> Online` : "Offline Mode"}</span>
+              <button class="btn sm ghost" data-theme-toggle>${STATE.theme === "dark" ? "☀ Light" : "☾ Dark"}</button>
+            </div>
+          </header>
+          <main class="app-content" id="app-root"></main>
+        </div>
+      </div>
+    `;
+
+    $("#app-brand").onclick = () => navigate(cfg.defaultView);
+    document.querySelectorAll("[data-nav]").forEach((b) => {
+      b.onclick = () => navigate(b.dataset.nav);
+    });
+    document.querySelectorAll("[data-theme-toggle]").forEach((b) => {
+      b.onclick = () => applyTheme(STATE.theme === "dark" ? "light" : "dark");
+    });
+    $("#btn-switch-acct").onclick = () => renderAuthScreen("login");
+    $("#btn-sign-out").onclick = handleSignOut;
+    $("#btn-cmd-search").onclick = openCommandSearchModal;
+    if ($("#btn-wallet-connect")) $("#btn-wallet-connect").onclick = connectWalletModal;
+  }
+
+  async function handleSignOut() {
+    try {
+      await api("/api/auth/logout", { method: "POST", noRedirectOn401: true });
+    } catch (_) {}
+    STATE.token = "";
+    STATE.user = null;
+    localStorage.removeItem("av_jwt");
+    toast("Signed out securely — returned to Public Transparency Portal");
+    enterPublicPortal("home");
+  }
+
+  function updateAppChrome() {
+    if (STATE.mode !== "app") return;
+    const online = navigator.onLine && !STATE.offlineSimulated;
+    const cp = $("#conn-pill");
+    if (cp) {
+      cp.innerHTML = online ? `<span class="pulse-dot"></span> Online` : "Offline Mode";
+      cp.className = `pill ${online ? "" : "amber"}`;
+    }
+    const wb = $("#btn-wallet-connect");
+    if (wb) wb.textContent = STATE.connectedWallet ? shortHash(STATE.connectedWallet) : "Settlement Account";
+    saveQueue();
+  }
+
+  async function refreshBadges() {
+    if (STATE.mode !== "app") return;
+    try {
+      const [d, st] = await Promise.all([api("/api/dashboard"), api("/api/integrations/stellar")]);
+      STATE.counts = d.counts || {};
+      STATE.stellarStatus = st;
+      Object.entries(STATE.counts).forEach(([k, v]) => {
+        const el = $(`#badge-${k}`);
+        if (el) el.textContent = String(v ?? 0);
+      });
+      saveQueue();
+    } catch (_) {}
+  }
+
+  function openCommandSearchModal() {
+    openModal("Quick Search Across Workspace", `
+      <form id="cmd-search-form" style="display:flex;gap:8px;margin-bottom:14px">
+        <input name="q" id="cmd-search-input" placeholder="Search evidence, projects, lots, interventions, audit digests…" autofocus required />
+        <button class="btn primary" type="submit">Search</button>
+      </form>
+      <div id="cmd-search-results" class="small muted">Type a keyword like Maize, Potato, Hermetic, LOT, FAO, or a transaction hash.</div>
+    `);
+    setTimeout(() => $("#cmd-search-input")?.focus(), 40);
+    $("#cmd-search-form").onsubmit = async (e) => {
+      e.preventDefault();
+      const rawQuery = new FormData(e.target).get("q");
+      const q = rawQuery.trim().toLowerCase();
+      $("#cmd-search-results").textContent = "Searching…";
+      const [evs, projs, lots, ivs, comms] = await Promise.all([
+        api("/api/evidence"),
+        api("/api/projects"),
+        api("/api/lots"),
+        api("/api/interventions"),
+        api("/api/stellar/commitments"),
+      ]);
+      const allowed = new Set(roleCfg().views);
+      const hits = [];
+      evs.filter((x) => `${x.title} ${x.commodity} ${x.country} ${x.source_org}`.toLowerCase().includes(q))
+        .slice(0, 5).forEach((x) => hits.push({ kind: "Evidence", title: x.title, sub: `${x.source_org} · ${x.commodity}`, view: "evidence" }));
+      projs.filter((x) => `${x.name} ${x.commodity} ${x.country} ${x.policy_hash}`.toLowerCase().includes(q))
+        .slice(0, 5).forEach((x) => hits.push({ kind: "Project", title: x.name, sub: `${x.commodity} · ${x.country} · ${x.status}`, view: "projects" }));
+      lots.filter((x) => `${x.code} ${x.commodity} ${x.origin} ${x.current_location}`.toLowerCase().includes(q))
+        .slice(0, 5).forEach((x) => hits.push({ kind: "Lot", title: `${x.code} (${x.commodity})`, sub: `${x.current_quantity} ${x.unit} · ${x.current_location}`, view: "lots" }));
+      ivs.filter((x) => `${x.name} ${x.category} ${(x.suitable_commodities || []).join(" ")}`.toLowerCase().includes(q))
+        .slice(0, 5).forEach((x) => hits.push({ kind: "Intervention", title: x.name, sub: `${x.category} · ${x.evidence_strength}`, view: "interventions" }));
+      comms.filter((x) => `${x.digest} ${x.tx_hash} ${x.contract_id}`.toLowerCase().includes(q))
+        .slice(0, 5).forEach((x) => hits.push({ kind: "Audit Seal", title: `${humanLabel(x.subject_type)} #${x.subject_id}`, sub: `Seal ${shortHash(x.digest)} · ${humanLabel(x.chain_status)}`, view: "stellar" }));
+
+      $("#cmd-search-results").innerHTML = hits.length
+        ? hits.map((h) => `<div class="card-item" style="display:flex;justify-content:space-between;align-items:center;gap:12px">
+            <div><span class="pill blue">${esc(h.kind)}</span> <b style="margin-left:6px">${esc(h.title)}</b><div class="small muted" style="margin-top:3px">${esc(h.sub)}</div></div>
+            ${allowed.has(h.view) ? `<button class="btn sm primary" data-search-go="${h.view}">Open →</button>` : `<span class="small muted">Outside role scope</span>`}
+          </div>`).join("")
+        : `<div class="empty">No records matched "${esc(rawQuery)}".</div>`;
+      document.querySelectorAll("[data-search-go]").forEach((b) => {
+        b.onclick = () => { closeModal(); navigate(b.dataset.searchGo); };
+      });
+    };
+  }
+
+  async function connectWalletModal() {
+    const hasExt = typeof window.freighterApi !== "undefined";
+    openModal("Link External Settlement Account", `
+      <div class="notice info">
+        <b>Non-Custodial Treasury Security:</b> AgriVerity NEVER asks for or stores private signing keys. Link an external treasury signer or enter a public settlement account ID to verify live balances.
+      </div>
+      ${hasExt ? `<button class="btn primary" id="btn-freighter-native" style="margin-bottom:12px">Connect Browser Treasury Signer</button>` : `<p class="small muted">Enter any organisation or cooperative public settlement account ID below to verify balances.</p>`}
+      <form id="manual-wallet-form" class="form-grid">
+        <label class="full">Public Settlement Account ID<input name="public_key" required minlength="56" maxlength="56" value="${esc(STATE.connectedWallet || STATE.user?.stellar_address || "GBVEUJPIFGZWXAJIXJ5EACDWXKEZLPSYW2YSUDMLV2HPT3SXADI42DE6")}" /></label>
+        <div class="full actions">
+          ${STATE.connectedWallet ? `<button type="button" class="btn danger" id="btn-wallet-disconnect">Unlink Account</button>` : ""}
+          <button type="submit" class="btn primary">Link &amp; Check Balance</button>
+        </div>
+      </form>
+      <div id="wallet-balance-out" style="margin-top:12px"></div>
+    `);
+
+    if (hasExt && $("#btn-freighter-native")) {
+      $("#btn-freighter-native").onclick = async () => {
+        try {
+          const res = await window.freighterApi.requestAccess();
+          const addr = typeof res === "string" ? res : res.address;
+          STATE.connectedWallet = addr;
+          localStorage.setItem("av_wallet", addr);
+          updateAppChrome();
+          toast(`Linked settlement account ${shortHash(addr)}`);
+          closeModal();
+        } catch (err) { toast(err.message || "Connection cancelled", "error"); }
+      };
+    }
+    if ($("#btn-wallet-disconnect")) {
+      $("#btn-wallet-disconnect").onclick = () => {
+        STATE.connectedWallet = "";
+        localStorage.removeItem("av_wallet");
+        updateAppChrome(); closeModal(); toast("Settlement account unlinked");
+      };
+    }
+    $("#manual-wallet-form").onsubmit = async (e) => {
+      e.preventDefault();
+      const pk = new FormData(e.target).get("public_key").trim();
+      if (!/^[GC][A-Z2-7]{55}$/.test(pk)) {
+        toast("Must be a valid 56-character public account ID (starting with G or C). Never enter private signing keys!", "error");
+        return;
+      }
+      STATE.connectedWallet = pk;
+      localStorage.setItem("av_wallet", pk);
+      updateAppChrome();
+      $("#wallet-balance-out").textContent = "Checking live treasury balance…";
+      try {
+        const res = await api(`/api/stellar/accounts/${encodeURIComponent(pk)}/balance`);
+        if (res.funded && res.balances && res.balances.length) {
+          const bals = res.balances.map((b) => `<b>${fmtNum(b.balance, 2)} ${esc(b.asset === "XLM" ? "Network Units" : b.asset)}</b>`).join(" · ");
+          $("#wallet-balance-out").innerHTML = `<div class="notice success">Linked <code>${esc(shortHash(pk))}</code><br/>Verified Available Balances: ${bals}</div>`;
+        } else {
+          $("#wallet-balance-out").innerHTML = `<div class="notice">${esc(res.note || "Treasury account linked locally.")}</div>`;
+        }
+      } catch (_) {
+        $("#wallet-balance-out").innerHTML = `<div class="notice">Treasury account linked locally (live balance unavailable offline).</div>`;
+      }
+    };
+  }
+
+  function roleBannerHtml(actionsHtml = "") {
+    const u = STATE.user;
+    const cfg = roleCfg();
+    return `<div class="role-banner">
+      <div>
+        <span class="pill" style="background:rgba(255,255,255,0.15);color:#aef6d1">${esc(cfg.title)} · ${esc(u.organisation_name)}</span>
+        <h2>Welcome, ${esc(u.name.split(" ")[0])}</h2>
+        <p>${esc(cfg.summary)}</p>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">${actionsHtml}</div>
+    </div>`;
+  }
+
 })();
