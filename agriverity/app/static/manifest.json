@@ -1,0 +1,17 @@
+{
+  "name": "AgriVerity — Post-Harvest Loss Intelligence & Outcomes Finance",
+  "short_name": "AgriVerity",
+  "description": "From Evidence to Impact: Agricultural post-harvest loss diagnosis, batch traceability, independent field verification, and conditional outcomes financing.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f6f8f6",
+  "theme_color": "#146c43",
+  "icons": [
+    {
+      "src": "/static/media/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
