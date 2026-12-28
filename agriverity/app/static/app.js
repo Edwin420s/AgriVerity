@@ -1769,4 +1769,233 @@
     };
   }
 
+  // ── VIEW 3: LOSS DIAGNOSIS ──────────────────────────────────────────────────
+  async function renderLosses() {
+    const [rows, hs, projs, lots] = await Promise.all([
+      api("/api/loss-assessments"),
+      api("/api/loss-assessments/hotspots"),
+      api("/api/projects"),
+      api("/api/lots"),
+    ]);
+    const canWrite = isWriteAllowed(["admin", "analyst", "project_manager", "field_officer"]);
+
+    $("#app-root").innerHTML = `
+      <div class="page-head">
+        <div><h1>Crop Loss Tracker &amp; Hotspots</h1><p>Keep physical weight lost, quality grade drops, and financial value lost strictly separate across all 13 harvest-to-market stages.</p></div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          ${canWrite ? `<button class="btn" id="btn-import-csv">⬆ Import Spreadsheet (CSV)</button>` : ""}
+          <button class="btn" type="button" data-auth-dl="/api/exports/loss-assessments.csv" data-dl-name="agriverity-loss-assessments.csv">⬇ Export CSV</button>
+          ${canWrite ? `<button class="btn primary" id="btn-new-loss">＋ Record Crop Loss</button>` : ""}
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="panel">
+          <h2>Loss Hotspots by Stage (${hs.total_assessments} Records)</h2>
+          ${AVCharts.svgStageLossChart(hs.stage_hotspots)}
+        </div>
+        <div class="panel">
+          <h2>Top Documented Causes &amp; Source Types</h2>
+          ${hs.top_causes.map((c) => `<div style="display:flex;justify-content:space-between;padding:8px 0;border-bottom:1px solid var(--line)"><span>${esc(c.cause)}</span><b>${c.count}</b></div>`).join("") || `<div class="empty">No causes recorded yet.</div>`}
+          <h3 style="margin-top:14px">Data Source Breakdown</h3>
+          <div style="display:flex;gap:6px;flex-wrap:wrap">${Object.entries(hs.provenance_breakdown || {}).map(([k, v]) => `<span class="pill blue">${esc(humanLabel(k))}: ${v}</span>`).join("")}</div>
+          <p class="small muted" style="margin-top:10px">${esc(hs.methodological_note)}</p>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head"><h2>Recorded Crop Loss Assessments</h2></div>
+        <div class="table-wrap"><table>
+          <thead><tr><th>ID</th><th>Crop &amp; Location</th><th>Stage</th><th>Weight Lost</th><th>Quality Drop</th><th>Value Lost</th><th>Cause &amp; Source</th></tr></thead>
+          <tbody>
+            ${rows.map((r) => `<tr>
+              <td>#${r.id}</td>
+              <td><b>${esc(r.commodity)}</b> ${esc(r.variety)}<div class="small muted">${esc(r.country)} ${esc(r.region)}</div></td>
+              <td><span class="pill gray">${esc(humanLabel(r.stage))}</span></td>
+              <td><b>${r.physical_loss_pct}%</b><div class="small muted">${r.initial_quantity} → ${r.remaining_quantity} ${esc(r.unit)}</div></td>
+              <td>${esc(r.quality_grade_before || "—")} → ${esc(r.quality_grade_after || "—")}<div class="small muted">${esc(r.quality_deterioration_notes || "")}</div></td>
+              <td><b>${fmtNum(r.estimated_value_loss, 0)} ${esc(r.currency)}</b></td>
+              <td>${esc(r.cause || "—")}<div>${statusPill(r.provenance_class)}</div></td>
+            </tr>`).join("") || `<tr><td colspan="7" class="empty">No crop loss records yet.</td></tr>`}
+          </tbody>
+        </table></div>
+      </div>
+    `;
+    if ($("#btn-import-csv")) {
+      $("#btn-import-csv").onclick = () => {
+        openModal("Import Crop Loss Spreadsheet (CSV)", `
+          <p class="small muted">Required columns: <code>commodity,stage,initial_quantity,remaining_quantity</code>.</p>
+          <form id="csv-imp-form" class="form-grid">
+            <label class="full">Select CSV File *<input type="file" name="file" accept=".csv,text/csv" required /></label>
+            <div class="full actions"><button class="btn primary" type="submit">Upload &amp; Import CSV</button></div>
+          </form>
+        `);
+        $("#csv-imp-form").onsubmit = async (e) => {
+          e.preventDefault();
+          try {
+            const res = await api("/api/imports/loss-assessments.csv", { method: "POST", body: new FormData(e.target) });
+            closeModal(); toast(`Imported ${res.imported_count} rows (${res.error_count} errors)`); refreshBadges(); renderLosses();
+          } catch (err) { toast(err.message, "error"); }
+        };
+      };
+    }
+    if ($("#btn-new-loss")) {
+      $("#btn-new-loss").onclick = () => {
+        openModal("Record Multi-Dimensional Crop Loss", `<form id="loss-form" class="form-grid">
+          <label>Linked Programme (Optional)<select name="project_id"><option value="">Standalone Assessment</option>${projs.map((p) => `<option value="${p.id}">#${p.id} — ${esc(p.name)}</option>`).join("")}</select></label>
+          <label>Linked Harvest Batch (Optional)<select name="lot_id"><option value="">No Specific Batch</option>${lots.map((l) => `<option value="${l.id}">${esc(l.code)} — ${esc(l.commodity)}</option>`).join("")}</select></label>
+          <label>Crop / Commodity *<input name="commodity" required placeholder="Maize, Irish Potatoes, Tomatoes…" /></label>
+          <label>Variety<input name="variety" placeholder="Shangi, H614D…" /></label>
+          <label>Value-Chain Stage *<select name="stage">
+            ${["production","harvest","field_handling","aggregation","drying","sorting_grading","packaging","storage","loading_unloading","transport","wholesale","processing","retail_distribution"].map((s) => `<option value="${s}">${esc(humanLabel(s))}</option>`).join("")}
+          </select></label>
+          <label>Country<input name="country" placeholder="Kenya" /></label>
+          <label>Region<input name="region" placeholder="Nakuru" /></label>
+          <label>Unit<input name="unit" value="kg" /></label>
+          <label>Starting Weight / Quantity *<input name="initial_quantity" type="number" step="any" required /></label>
+          <label>Remaining Good Quantity *<input name="remaining_quantity" type="number" step="any" required /></label>
+          <label>Quality Grade Before<input name="quality_grade_before" placeholder="Grade A" /></label>
+          <label>Quality Grade After<input name="quality_grade_after" placeholder="Grade B / C" /></label>
+          <label>Estimated Value Lost<input name="estimated_value_loss" type="number" step="any" value="0" /></label>
+          <label>Currency<input name="currency" value="USD" /></label>
+          <label>Primary Cause<input name="cause" placeholder="Weevils, skin abrasion, heat…" /></label>
+          <label>Measurement Source<select name="provenance_class">
+            ${["direct_measurement","survey_reported","modelled","synthetic"].map((c) => `<option value="${c}">${esc(humanLabel(c))}</option>`).join("")}
+          </select></label>
+          <label>Margin of Error (%)<input name="uncertainty_pct" type="number" step="any" /></label>
+          <label>Where Lost Produce Went<input name="destination_of_loss" placeholder="Animal feed, compost, discounted sale…" /></label>
+          <label class="full">Quality &amp; Food Safety Notes<textarea name="quality_deterioration_notes"></textarea></label>
+          <div class="full actions"><button class="btn primary" type="submit">Save Loss Record</button></div>
+        </form>`);
+        $("#loss-form").onsubmit = async (e) => {
+          e.preventDefault();
+          const data = Object.fromEntries(new FormData(e.target).entries());
+          data.project_id = data.project_id === "" ? null : Number(data.project_id);
+          data.lot_id = data.lot_id === "" ? null : Number(data.lot_id);
+          ["initial_quantity","remaining_quantity","estimated_value_loss"].forEach((k) => (data[k] = Number(data[k])));
+          data.uncertainty_pct = data.uncertainty_pct === "" ? null : Number(data.uncertainty_pct);
+          if (!navigator.onLine || STATE.offlineSimulated) {
+            STATE.offlineQueue.push({ client_uuid: `loss-${Date.now()}-${Math.random().toString(36).slice(2,7)}`, entity_type: "loss_assessment", client_timestamp: new Date().toISOString(), payload: data });
+            saveQueue(); closeModal(); toast("Saved to local offline queue — ready to sync once online"); return;
+          }
+          await api("/api/loss-assessments", { method: "POST", body: JSON.stringify(data) });
+          closeModal(); toast("Crop loss assessment recorded"); refreshBadges(); renderLosses();
+        };
+      };
+    }
+  }
+
+  // ── VIEW 4: INTERVENTIONS & RECOMMENDER ─────────────────────────────────────
+  async function renderInterventions() {
+    const items = await api("/api/interventions");
+    const canWrite = isWriteAllowed(["admin", "analyst", "project_manager"]);
+
+    $("#app-root").innerHTML = `
+      <div class="page-head">
+        <div><h1>Intervention Intelligence &amp; Decision Support</h1><p>Compare evidence strength, prerequisites, counter-evidence, and 3-scenario economic return ranges.</p></div>
+        ${canWrite ? `<button class="btn primary" id="btn-new-iv">＋ Add Intervention</button>` : ""}
+      </div>
+
+      <div class="panel">
+        <h2>Context-Aware Intervention Recommender</h2>
+        <form id="rec-form" class="form-grid cols-3">
+          <label>Commodity *<input name="commodity" value="Maize" required /></label>
+          <label>Target Stage<input name="stage" value="storage" placeholder="storage, transport, drying…" /></label>
+          <label>Budget Limit (USD)<input name="budget_limit" type="number" step="any" placeholder="Optional" /></label>
+          <label>Baseline Volume (kg)<input name="baseline_volume_kg" type="number" value="25000" required /></label>
+          <label>Baseline Loss (%)<input name="baseline_loss_pct" type="number" step="any" value="18" required /></label>
+          <label>Realised Price ($/kg)<input name="price_per_kg" type="number" step="any" value="0.42" required /></label>
+          <div class="full actions"><button class="btn primary" type="submit">Run Evidence-Backed Comparison</button></div>
+        </form>
+        <div id="rec-out" style="margin-top:14px"></div>
+      </div>
+
+      <div class="panel">
+        <h2>Intervention Catalogue (${items.length})</h2>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Name &amp; Category</th><th>Commodities / Stages</th><th>CapEx / OpEx</th><th>Expected Reduction</th><th>Evidence Strength</th><th>Prerequisites &amp; Risks</th></tr></thead>
+          <tbody>
+            ${items.map((x) => `<tr>
+              <td><b>${esc(x.name)}</b><div class="small muted">${esc(x.category)}</div></td>
+              <td class="small">${esc((x.suitable_commodities || []).join(", "))}<div class="muted">${esc((x.suitable_stages || []).join(", "))}</div></td>
+              <td>${fmtNum(x.estimated_cost, 0)} / ${fmtNum(x.annual_opex, 0)} ${esc(x.currency)}</td>
+              <td>${x.expected_loss_reduction_min_pct != null ? `${x.expected_loss_reduction_min_pct}%–${x.expected_loss_reduction_max_pct}%` : "Unquantified"}</td>
+              <td>${statusPill(x.evidence_strength)}</td>
+              <td class="small"><div><b>Prereq:</b> ${esc(x.prerequisites || "—")}</div><div style="color:var(--amber)"><b>Risks:</b> ${esc(x.counter_evidence || x.risks || "—")}</div></td>
+            </tr>`).join("") || `<tr><td colspan="6" class="empty">No interventions yet.</td></tr>`}
+          </tbody>
+        </table></div>
+      </div>
+    `;
+    $("#rec-form").onsubmit = async (e) => {
+      e.preventDefault();
+      const d = Object.fromEntries(new FormData(e.target).entries());
+      d.baseline_volume_kg = Number(d.baseline_volume_kg);
+      d.baseline_loss_pct = Number(d.baseline_loss_pct);
+      d.price_per_kg = Number(d.price_per_kg);
+      d.budget_limit = d.budget_limit === "" ? null : Number(d.budget_limit);
+      const res = await api("/api/interventions/recommend", { method: "POST", body: JSON.stringify(d) });
+      if (res.status === "insufficient_evidence") {
+        $("#rec-out").innerHTML = `<div class="notice">${esc(res.explanation)}</div>`;
+        return;
+      }
+      $("#rec-out").innerHTML = `
+        <div class="notice info">${esc(res.explanation)} Baseline annual loss: <b>${fmtNum(res.baseline_lost_kg, 0)} kg</b>.</div>
+        ${res.recommendations.map((r) => `
+          <div class="card-item">
+            <div class="panel-head" style="margin-bottom:6px">
+              <div><b>${esc(r.name)}</b> <span class="pill blue">Suitability: ${Math.round(r.suitability_score * 100)}/100</span> ${statusPill(r.evidence_strength)}</div>
+              <span class="small muted">CapEx: $${fmtNum(r.estimated_capex, 0)} · OpEx: $${fmtNum(r.annual_opex, 0)}/yr</span>
+            </div>
+            <p class="small" style="margin:4px 0">${esc(r.mechanism)}</p>
+            ${r.economic_scenarios.base ? `<div class="grid-3" style="margin:8px 0">
+              ${["pessimistic","base","optimistic"].map((sc) => {
+                const s = r.economic_scenarios[sc];
+                return `<div style="background:var(--panel);border:1px solid var(--line);border-radius:9px;padding:10px">
+                  <div class="small muted" style="text-transform:uppercase">${sc} (${s.relative_loss_reduction_pct}% red.)</div>
+                  <div><b>$${fmtNum(s.year1_net_benefit, 0)}</b> Yr1 Net · ROI: <b>${s.year1_roi_pct ?? "—"}%</b></div>
+                  <div class="small muted">${fmtNum(s.kg_saved, 0)} kg saved · $${fmtNum(s.revenue_recovered, 0)} rev</div>
+                </div>`;
+              }).join("")}
+            </div>` : `<p class="small muted">${esc(r.economic_scenarios.note || "")}</p>`}
+            ${r.warnings.length ? `<div class="small" style="color:var(--amber)">${r.warnings.map((w) => `⚠ ${esc(w)}`).join("<br/>")}</div>` : ""}
+            <div class="small muted" style="margin-top:6px"><b>Linked Sources:</b> ${r.supporting_sources.map((s) => `#${s.id} ${esc(s.title)}`).join(" · ") || "None"}</div>
+          </div>`).join("")}
+      `;
+    };
+    $("#rec-form").dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+    if ($("#btn-new-iv")) {
+      $("#btn-new-iv").onclick = () => {
+        openModal("Add Intervention", `<form id="iv-form" class="form-grid">
+          <label>Name *<input name="name" required /></label>
+          <label>Category *<input name="category" required placeholder="Storage, Packaging, Cold Chain…" /></label>
+          <label>Suitable Commodities (comma-sep)<input name="suitable_commodities" placeholder="Maize, Beans, Sorghum" /></label>
+          <label>Suitable Stages (comma-sep)<input name="suitable_stages" placeholder="storage, drying" /></label>
+          <label>Estimated CapEx<input name="estimated_cost" type="number" step="any" value="0" /></label>
+          <label>Annual OpEx<input name="annual_opex" type="number" step="any" value="0" /></label>
+          <label>Expected Reduction Min (%)<input name="expected_loss_reduction_min_pct" type="number" step="any" /></label>
+          <label>Expected Reduction Max (%)<input name="expected_loss_reduction_max_pct" type="number" step="any" /></label>
+          <label>Evidence Strength<select name="evidence_strength">${["strong","moderate","limited","conflicting","requires_contextual_review","unassessed"].map((s) => `<option value="${s}">${esc(humanLabel(s))}</option>`).join("")}</select></label>
+          <label>Currency<input name="currency" value="USD" /></label>
+          <label class="full">Mechanism<textarea name="mechanism"></textarea></label>
+          <label class="full">Prerequisites<textarea name="prerequisites"></textarea></label>
+          <label class="full">Risks &amp; Counter-Evidence<textarea name="counter_evidence"></textarea></label>
+          <div class="full actions"><button class="btn primary" type="submit">Save Intervention</button></div>
+        </form>`);
+        $("#iv-form").onsubmit = async (e) => {
+          e.preventDefault();
+          const d = Object.fromEntries(new FormData(e.target).entries());
+          d.suitable_commodities = d.suitable_commodities.split(",").map((x) => x.trim()).filter(Boolean);
+          d.suitable_stages = d.suitable_stages.split(",").map((x) => x.trim()).filter(Boolean);
+          d.estimated_cost = Number(d.estimated_cost || 0);
+          d.annual_opex = Number(d.annual_opex || 0);
+          d.expected_loss_reduction_min_pct = d.expected_loss_reduction_min_pct === "" ? null : Number(d.expected_loss_reduction_min_pct);
+          d.expected_loss_reduction_max_pct = d.expected_loss_reduction_max_pct === "" ? null : Number(d.expected_loss_reduction_max_pct);
+          await api("/api/interventions", { method: "POST", body: JSON.stringify(d) });
+          closeModal(); toast("Intervention added"); refreshBadges(); renderInterventions();
+        };
+      };
+    }
+  }
+
 })();
