@@ -3251,4 +3251,369 @@
     });
   }
 
+  // ── VIEW 11: AUDIT SEALS & PAYMENT RECEIPTS ─────────────────────────────────
+  async function renderStellarHub() {
+    const [st, assets, anchors, wallets, comms, events] = await Promise.all([
+      api("/api/integrations/stellar"),
+      api("/api/stellar/assets"),
+      api("/api/stellar/anchors"),
+      api("/api/stellar/wallets"),
+      api("/api/stellar/commitments"),
+      api("/api/stellar/events"),
+    ]);
+    const tab = STATE.subTabs.stellar || "live";
+    const expBase = st.explorer_base || "https://stellar.expert/explorer/testnet";
+    const canWrite = isWriteAllowed(["admin", "funder", "reviewer", "project_manager"]);
+
+    $("#app-root").innerHTML = `
+      <div class="page-head">
+        <div><h1>Audit Seals &amp; Payment Receipts</h1><p>Verify tamper-evident report seals, check official payout receipts, preview local mobile-money &amp; bank payout corridors, and manage treasury accounts.</p></div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button class="btn blue" id="btn-live-telemetry">Check Treasury Balances</button>
+          ${canWrite ? `<button class="btn" id="btn-sync-indexer">⟳ Reconcile Receipts</button><button class="btn primary" id="btn-new-wallet">＋ Add Treasury Account</button>` : ""}
+        </div>
+      </div>
+
+      <div id="live-telemetry-panel" class="panel hidden"></div>
+
+      <div class="seg-tabs">
+        <button class="${tab === "live" ? "active" : ""}" data-st-tab="live">Verify Records</button>
+        <button class="${tab === "commitments" ? "active" : ""}" data-st-tab="commitments">Audit Seals (${comms.length})</button>
+        <button class="${tab === "assets" ? "active" : ""}" data-st-tab="assets">Currencies &amp; Local Payout Rails</button>
+        <button class="${tab === "wallets" ? "active" : ""}" data-st-tab="wallets">Treasury Accounts &amp; History (${wallets.length})</button>
+      </div>
+
+      ${tab === "live" ? `
+        <div class="grid-2">
+          <div class="panel">
+            <h2>Verify a Report Seal</h2>
+            <form id="pub-verify-form" style="display:flex;gap:8px;margin-bottom:10px">
+              <input name="digest" placeholder="Paste 64-character verification code…" value="${esc(comms[0]?.digest || "")}" required />
+              <button class="btn primary" type="submit">Verify</button>
+            </form>
+            <div id="pub-verify-out" class="small muted">Confirms any research, evaluation, or audit record has not been altered.</div>
+          </div>
+          <div class="panel">
+            <h2>Verify an Official Payout Receipt</h2>
+            <form id="tx-verify-form" style="display:flex;gap:8px;margin-bottom:10px">
+              <input name="tx_hash" placeholder="Paste 64-character payout receipt reference…" value="${esc(comms.find((c) => c.tx_hash)?.tx_hash || "620dc45f12b1e3bf8fafef89647a875152af46654aff07ab627d67f892659f1a")}" required />
+              <button class="btn blue" type="submit">Check Receipt</button>
+            </form>
+            <div id="tx-verify-out" class="small muted">Confirms external payment finality and official confirmation sequence.</div>
+          </div>
+        </div>
+        <div class="panel">
+          <h2>Active Independent Safeguard Registries (${esc(humanLabel(st.network))})</h2>
+          <div class="grid-3">
+            ${[["Project Governance Registry", st.contracts.project_registry], ["Independent Audit Registry", st.contracts.evidence_verification], ["Conditional Outcome Escrow", st.contracts.funding_escrow]].map(([n, cid]) => `
+              <div class="card-item" style="margin:0">
+                <b>${esc(n)}</b>
+                <div class="mono small" style="margin:6px 0">${shortHash(cid)}${copyBtn(cid)}</div>
+                ${cid ? `<a class="btn sm" target="_blank" href="${expBase}/contract/${esc(cid)}">View Official Proof ↗</a>` : ""}
+              </div>`).join("")}
+          </div>
+        </div>
+      ` : tab === "commitments" ? `
+        <div class="panel">
+          <h2>Tamper-Evident Audit Seals (${comms.length})</h2>
+          <div class="table-wrap"><table>
+            <thead><tr><th>ID</th><th>Record Sealed</th><th>Verification Code</th><th>Status</th><th>Official Receipt</th><th>Action</th></tr></thead>
+            <tbody>${comms.map((c) => `<tr>
+              <td>#${c.id}</td>
+              <td>${esc(humanLabel(c.subject_type))} #${c.subject_id}</td>
+              <td class="mono small">${shortHash(c.digest)}${copyBtn(c.digest)}</td>
+              <td>${statusPill(c.chain_status)}</td>
+              <td class="mono small">${c.tx_hash ? `<a target="_blank" href="${expBase}/tx/${esc(c.tx_hash)}">${shortHash(c.tx_hash)}</a>${copyBtn(c.tx_hash)}` : "Saved locally"}</td>
+              <td>${canWrite && c.chain_status !== "confirmed" ? `<button class="btn sm blue" data-sub-cm="${c.id}">Publish Proof</button>` : statusPill(c.chain_status)}</td>
+            </tr>`).join("") || `<tr><td colspan="6" class="empty">No audit seals yet.</td></tr>`}</tbody>
+          </table></div>
+        </div>
+      ` : tab === "assets" ? `
+        <div class="grid-2">
+          <div class="panel">
+            <h2>Supported Currencies (${assets.length})</h2>
+            <div class="table-wrap"><table>
+              <thead><tr><th>Currency</th><th>Stage</th><th>Category</th><th>Notes &amp; Readiness</th></tr></thead>
+              <tbody>${assets.map((a) => `<tr><td><b>${esc(a.asset_code)}</b></td><td class="small">${esc(humanLabel(a.network))}</td><td class="small">${esc(humanLabel(a.asset_type))}</td><td class="small">${statusPill(a.compliance_status)}<div>${esc(a.risk_warning)}</div></td></tr>`).join("")}</tbody>
+            </table></div>
+          </div>
+          <div class="panel">
+            <h2>Local Payout Corridors &amp; Indicative FX Preview</h2>
+            ${anchors.map((an) => `<div class="card-item">
+              <div class="panel-head" style="margin-bottom:4px"><b>${esc(an.provider_name)}</b> ${statusPill(an.operational_status)}</div>
+              <div class="small muted">${esc(an.country)} · Payout Channels: ${esc(an.payment_rails.join(", "))} · Verification: ${esc(an.kyc_requirement)}</div>
+              <div class="small" style="margin-top:4px">${esc(an.notes)}</div>
+            </div>`).join("")}
+            <form id="quote-form" class="form-grid" style="margin-top:10px">
+              <label>Payout Corridor<select name="domain">${anchors.map((a) => `<option value="${esc(a.domain)}">${esc(a.provider_name)}</option>`).join("")}</select></label>
+              <label>Amount (USD)<input name="amount" type="number" value="1000" required /></label>
+              <label>Receive Currency<select name="buy_asset"><option value="KES">Kenyan Shilling (KES)</option><option value="USD">US Dollar (USD)</option><option value="EURC">Euro (EUR)</option></select></label>
+              <div class="actions" style="align-items:end;margin:0"><button class="btn sm primary" type="submit">Preview FX Conversion</button></div>
+            </form>
+            <div id="quote-out" class="small" style="margin-top:8px"></div>
+          </div>
+        </div>
+      ` : `
+        <div class="grid-2">
+          <div class="panel">
+            <h2>Registered Treasury Accounts (${wallets.length} · Public IDs Only)</h2>
+            <div class="table-wrap"><table>
+              <thead><tr><th>Account Name</th><th>Role</th><th>Public Account ID</th><th>Sign-Off Rule</th></tr></thead>
+              <tbody>${wallets.map((w) => `<tr><td><b>${esc(w.label)}</b></td><td>${esc(humanLabel(w.account_type))}</td><td class="mono small"><a target="_blank" href="${expBase}/account/${esc(w.public_key)}">${shortHash(w.public_key)}</a>${copyBtn(w.public_key)}</td><td>${w.multisig_threshold}-of-${Math.max(1, (w.signers || []).length)}</td></tr>`).join("") || `<tr><td colspan="4" class="empty">No treasury accounts linked yet.</td></tr>`}</tbody>
+            </table></div>
+          </div>
+          <div class="panel">
+            <h2>Reconciled Official Events (${events.length})</h2>
+            <div class="table-wrap"><table>
+              <thead><tr><th>Event</th><th>Sequence</th><th>Official Receipt</th><th>Status</th></tr></thead>
+              <tbody>${events.slice(0, 15).map((ev) => `<tr><td><b>${esc(humanLabel(ev.event_topic))}</b></td><td class="mono small">${ev.ledger_sequence}</td><td class="mono small"><a target="_blank" href="${expBase}/tx/${esc(ev.tx_hash)}">${shortHash(ev.tx_hash)}</a></td><td>${ev.reconciled ? statusPill("reconciled") : statusPill("pending")}</td></tr>`).join("") || `<tr><td colspan="4" class="empty">No reconciled events yet.</td></tr>`}</tbody>
+            </table></div>
+          </div>
+        </div>
+      `}
+    `;
+
+    document.querySelectorAll("[data-st-tab]").forEach((b) => {
+      b.onclick = () => { STATE.subTabs.stellar = b.dataset.stTab; renderStellarHub(); };
+    });
+    $("#btn-live-telemetry").onclick = async () => {
+      const p = $("#live-telemetry-panel");
+      p.classList.remove("hidden");
+      p.innerHTML = `<div class="muted">Checking live treasury account balances…</div>`;
+      const data = await api("/api/stellar/live-overview");
+      const h = data.rpc_health || {};
+      p.innerHTML = `
+        <div class="panel-head"><h2>Live Treasury Verification Status</h2>${h.reachable ? `<span class="pill">Connected · Sequence #${esc(h.latestLedger)}</span>` : `<span class="pill amber">Offline Mode Fallback</span>`}</div>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Account Name</th><th>Role</th><th>Public ID</th><th>Available Balance</th></tr></thead>
+          <tbody>${(data.live_accounts || []).map((a) => `<tr>
+            <td><b>${esc(a.label)}</b></td><td>${esc(humanLabel(a.account_type))}</td>
+            <td class="mono small"><a target="_blank" href="${esc(a.explorer_url)}">${shortHash(a.public_key)}</a></td>
+            <td>${a.funded ? `<b>${fmtNum(a.xlm_balance, 2)} Units</b>` : `<span class="muted">${esc(a.error || "Not funded yet")}</span>`}</td>
+          </tr>`).join("")}</tbody>
+        </table></div>
+      `;
+    };
+    bindPublicVerifiers("#pub-verify-form", "#pub-verify-out", "#tx-verify-form", "#tx-verify-out");
+    if ($("#quote-form")) {
+      $("#quote-form").onsubmit = async (e) => {
+        e.preventDefault();
+        const d = Object.fromEntries(new FormData(e.target).entries());
+        d.amount = Number(d.amount);
+        try {
+          const q = await api("/api/stellar/anchors/quote", { method: "POST", body: JSON.stringify(d) });
+          $("#quote-out").innerHTML = `<div class="card-item"><b>${q.sell_amount} ${q.sell_asset} → ~${fmtNum(q.estimated_receive_amount, 2)} ${q.buy_asset}</b> (Indicative Rate: ${q.indicative_rate}, Est. Fee: ${q.estimated_fee})<div class="small muted">${esc(q.disclaimer)}</div></div>`;
+        } catch (err) { toast(err.message, "error"); }
+      };
+    }
+    if ($("#btn-sync-indexer")) {
+      $("#btn-sync-indexer").onclick = async () => {
+        const res = await api("/api/stellar/indexer/sync", { method: "POST" });
+        toast(`Reconciliation complete: ${humanLabel(res.status)} (${res.newly_indexed || 0} new, ${res.reconciled_records || 0} matched)`);
+        renderStellarHub();
+      };
+    }
+    document.querySelectorAll("[data-sub-cm]").forEach((b) => {
+      b.onclick = async () => {
+        const res = await api(`/api/stellar/commitments/${b.dataset.subCm}/submit`, { method: "POST" });
+        openModal("External Audit Proof Prepared", `
+          <div class="notice info">Status: ${statusPill(res.chain_status)} — Prepared safely for external treasury approval without storing private keys.</div>
+          <details open><summary class="small muted" style="cursor:pointer">Technical Proof Record</summary><pre class="code-box" style="margin-top:8px">${esc(JSON.stringify(res, null, 2))}</pre></details>
+        `);
+        renderStellarHub();
+      };
+    });
+    if ($("#btn-new-wallet")) {
+      $("#btn-new-wallet").onclick = () => {
+        openModal("Register External Treasury Account", `<form id="wal-form" class="form-grid">
+          <label>Account Name *<input name="label" required placeholder="Nakuru Coop Treasury" /></label>
+          <label>Role<select name="account_type">${["cooperative_treasury","funder","implementer","verifier","beneficiary","contract_account"].map((t) => `<option value="${t}">${esc(humanLabel(t))}</option>`).join("")}</select></label>
+          <label class="full">Public Account ID (56 characters) *<input name="public_key" required minlength="56" maxlength="56" placeholder="Public account ID only — NEVER enter private signing keys!" /></label>
+          <label>Sign-Offs Required<input name="multisig_threshold" type="number" value="2" min="1" /></label>
+          <label>Environment<select name="network"><option value="testnet">Pilot Environment</option><option value="mainnet">Production</option></select></label>
+          <div class="full actions"><button class="btn primary" type="submit">Register Account</button></div>
+        </form>`);
+        $("#wal-form").onsubmit = async (e) => {
+          e.preventDefault();
+          try {
+            const d = Object.fromEntries(new FormData(e.target).entries());
+            d.multisig_threshold = Number(d.multisig_threshold || 1);
+            await api("/api/stellar/wallets", { method: "POST", body: JSON.stringify(d) });
+            closeModal(); toast("Treasury account registered"); renderStellarHub();
+          } catch (err) { toast(err.message, "error"); }
+        };
+      };
+    }
+  }
+
+  // ── VIEW 12: FIELD RESEARCH ASSISTANT & DATA QUALITY ALERTS ─────────────────
+  async function renderAiAssistant() {
+    const anomalies = await api("/api/ai/anomalies");
+    const entityViewMap = {
+      observation: "observations",
+      loss_assessment: "losses",
+      evaluation: "evaluations",
+      funding_transaction: "finance",
+      sync_conflict: "offline",
+    };
+    const allowedViews = new Set(roleCfg().views);
+
+    $("#app-root").innerHTML = `
+      <div class="page-head">
+        <div><h1>Field Research Assistant &amp; Data Quality Alerts</h1><p>Ask practical harvest-loss and storage questions. Every answer cites verified studies in your library and tells you honestly whenever evidence is missing.</p></div>
+      </div>
+
+      <div class="panel">
+        <h2>Ask a Grounded Research Question</h2>
+        <div class="chip-row">
+          <button type="button" class="chip" data-ai-chip="Which storage solutions reduce maize post-harvest losses and what are the caveats?|Maize|storage">Hermetic maize storage &amp; caveats</button>
+          <button type="button" class="chip" data-ai-chip="Why do Kenyan Irish potatoes lose quality during transport and handling?|Irish Potatoes|transport">Kenyan potato transit damage</button>
+          <button type="button" class="chip" data-ai-chip="When do zero-energy evaporative cool chambers fail for tomatoes?|Tomatoes|aggregation">When do cool chambers fail?</button>
+          <button type="button" class="chip" data-ai-chip="What post-harvest curing evidence exists for vanilla in Kenya?|Vanilla|drying">Check missing-evidence safeguard</button>
+        </div>
+        <form id="ai-form" class="form-grid cols-3">
+          <label class="full">Your Question *<input name="question" required value="Which storage solutions reduce maize post-harvest losses and what are the caveats?" /></label>
+          <label>Crop / Commodity<input name="commodity" placeholder="Maize, Irish Potatoes, Tomatoes…" /></label>
+          <label>Value-Chain Stage<input name="stage" placeholder="storage, transport, drying…" /></label>
+          <label>Country<input name="country" placeholder="Kenya, Ghana…" /></label>
+          <div class="full actions"><button class="btn primary" type="submit">Find Cited Evidence</button></div>
+        </form>
+        <div id="ai-out" style="margin-top:14px"></div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head"><h2>Data Quality &amp; Consistency Alerts (${anomalies.total_anomalies} item${anomalies.total_anomalies === 1 ? "" : "s"})</h2></div>
+        ${anomalies.findings.map((f) => {
+          const targetView = entityViewMap[f.entity_type];
+          return `<div class="card-item" style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
+            <div>${statusPill(f.severity === "high" ? "flagged_anomaly" : "pending")} <b>${esc(humanLabel(f.entity_type))} #${f.entity_id}</b> — ${esc(f.issue)}</div>
+            ${targetView && allowedViews.has(targetView) ? `<button class="btn sm" onclick="window._nav('${targetView}')">Inspect →</button>` : ""}
+          </div>`;
+        }).join("") || `<div class="notice success">All readings, evaluations, and financial records pass automated quality checks!</div>`}
+      </div>
+    `;
+    $("#ai-form").onsubmit = async (e) => {
+      e.preventDefault();
+      const d = Object.fromEntries(new FormData(e.target).entries());
+      const res = await api("/api/ai/query", { method: "POST", body: JSON.stringify(d) });
+      $("#ai-out").innerHTML = `
+        <div class="notice ${res.status === "grounded_response" ? "info" : ""}"><div><b>${esc(res.summary)}</b><div class="small" style="margin-top:4px">${esc(res.safeguard_notice)}</div></div></div>
+        ${res.citations.length ? `<h3>Cited Studies (${res.citations.length})</h3>` : ""}
+        ${res.citations.map((c) => `<div class="card-item">
+          <b>[Study #${c.evidence_id}] ${esc(c.title)}</b> ${statusPill(c.evidence_class)} <span class="small muted">${esc(c.source_org)} (${esc(c.publication_date)})</span>
+          <p class="small" style="margin:6px 0">${esc(c.findings_summary || "—")}</p>
+          <div class="small muted"><b>Limitations:</b> ${esc(c.limitations || "—")} · <b>Licence:</b> ${esc(c.licence || "—")}</div>
+        </div>`).join("")}
+        ${res.contradictions_and_caveats.length ? `<h3>Important Caveats &amp; Counter-Evidence</h3>${res.contradictions_and_caveats.map((x) => `<div class="notice"><b>[Study #${x.evidence_id}]</b> ${esc(x.counter_evidence)}</div>`).join("")}` : ""}
+      `;
+    };
+    document.querySelectorAll("[data-ai-chip]").forEach((ch) => {
+      ch.onclick = () => {
+        const [q, comm, st] = ch.dataset.aiChip.split("|");
+        const f = $("#ai-form");
+        f.question.value = q; f.commodity.value = comm || ""; f.stage.value = st || "";
+        f.dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+      };
+    });
+  }
+
+  // ── VIEW 13: OFFLINE FIELD SYNC ─────────────────────────────────────────────
+  async function renderOffline() {
+    const conflicts = await api("/api/sync/conflicts");
+    $("#app-root").innerHTML = `
+      ${STATE.user.role === "field_officer" ? roleBannerHtml(`<button class="btn-on-dark-solid" onclick="window._nav('losses')">Record Field Loss →</button><button class="btn-on-dark" onclick="window._nav('lots')">Print Batch QR →</button>`) : ""}
+      <div class="page-head">
+        <div><h1>Offline Field Mode &amp; Sync</h1><p>Keep working in rural areas with no mobile signal — records save safely on this device and merge without overwriting conflicting field measurements.</p></div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button class="btn" id="btn-toggle-off">${STATE.offlineSimulated ? "Reconnect Online" : "Simulate Offline Mode"}</button>
+          <button class="btn" id="btn-queue-sample">＋ Queue Sample Moisture Check</button>
+          <button class="btn" id="btn-queue-loss">＋ Queue Sample Crop Loss</button>
+          <button class="btn primary" id="btn-sync-now">⟳ Upload Pending Queue (${STATE.offlineQueue.length})</button>
+        </div>
+      </div>
+
+      <div class="panel">
+        <h2>Saved on This Device — Waiting to Upload (${STATE.offlineQueue.length})</h2>
+        ${STATE.offlineQueue.map((q, idx) => `<div class="card-item" style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+          <div>
+            <span class="pill blue">${esc(humanLabel(q.entity_type))}</span>
+            <b style="margin-left:6px">${esc(q.payload.subject || q.payload.commodity || "Field Record")}</b>
+            <div class="small muted" style="margin-top:3px">${q.entity_type === "observation" ? `${esc(humanLabel(q.payload.property))}: ${q.payload.value} ${esc(q.payload.unit)} · ${esc(q.payload.location || "")}` : `${esc(humanLabel(q.payload.stage))}: ${q.payload.initial_quantity} → ${q.payload.remaining_quantity} ${esc(q.payload.unit)}`}</div>
+          </div>
+          <button class="btn sm danger" data-drop-q="${idx}">Remove</button>
+        </div>`).join("") || `<div class="empty">No offline records waiting. Turn on "Simulate Offline Mode" or queue a sample reading above to test rural offline sync.</div>`}
+      </div>
+
+      <div class="panel">
+        <h2>Conflicting Field Measurements Requiring Review (${conflicts.length})</h2>
+        ${conflicts.map((c) => {
+          const ex = c.existing_payload || {};
+          const inc = c.incoming_payload || {};
+          return `<div class="card-item">
+            <div class="panel-head" style="margin-bottom:6px">
+              <div><b>Conflict #${c.id}</b> · ${esc(humanLabel(c.entity_type))} #${c.existing_record_id} ${statusPill(c.resolution_status)}</div>
+              <div style="display:flex;gap:6px;flex-wrap:wrap">
+                ${c.resolution_status === "open" ? `
+                  <button class="btn sm" data-res-cf="${c.id}" data-mode="kept_existing">Keep Existing</button>
+                  <button class="btn sm primary" data-res-cf="${c.id}" data-mode="accepted_incoming">Use Incoming</button>
+                  <button class="btn sm blue" data-res-cf="${c.id}" data-mode="merged_both">Keep Both</button>
+                ` : `<span class="small muted">Resolved by ${esc(c.resolved_by)}</span>`}
+              </div>
+            </div>
+            <div class="small muted">${esc(c.conflict_reason)}</div>
+            <div class="conflict-diff">
+              <div class="conflict-box"><b>Existing Saved Record</b><div class="small muted" style="margin-top:4px">${c.entity_type === "observation" ? `${esc(ex.subject || "")}: <b>${ex.value} ${esc(ex.unit || "")}</b>` : `${esc(ex.commodity || "")} (${esc(humanLabel(ex.stage || ""))}): <b>${ex.initial_quantity} → ${ex.remaining_quantity} ${esc(ex.unit || "")}</b>`}</div></div>
+              <div class="conflict-box"><b>Incoming Device Record</b><div class="small muted" style="margin-top:4px">${c.entity_type === "observation" ? `${esc(inc.subject || "")}: <b>${inc.value} ${esc(inc.unit || "")}</b>` : `${esc(inc.commodity || "")} (${esc(humanLabel(inc.stage || ""))}): <b>${inc.initial_quantity} → ${inc.remaining_quantity} ${esc(inc.unit || "")}</b>`}</div></div>
+            </div>
+          </div>`;
+        }).join("") || `<div class="empty">No conflicting field measurements detected.</div>`}
+      </div>
+    `;
+    $("#btn-toggle-off").onclick = () => { STATE.offlineSimulated = !STATE.offlineSimulated; updateAppChrome(); renderOffline(); };
+    $("#btn-queue-sample").onclick = () => {
+      STATE.offlineQueue.push({
+        client_uuid: `field-obs-${Date.now()}`,
+        entity_type: "observation",
+        client_timestamp: new Date().toISOString(),
+        payload: { subject: "Field Grain Bag Batch #7", property: "moisture_content", value: 12.8, unit: "%", method: "manual", location: "Nakuru Collection Centre" },
+      });
+      saveQueue(); toast("Moisture check saved to device offline queue"); renderOffline();
+    };
+    $("#btn-queue-loss").onclick = () => {
+      STATE.offlineQueue.push({
+        client_uuid: `field-loss-${Date.now()}`,
+        entity_type: "loss_assessment",
+        client_timestamp: new Date().toISOString(),
+        payload: { commodity: "Maize", stage: "drying", country: "Kenya", region: "Nakuru", initial_quantity: 1200, remaining_quantity: 1110, unit: "kg", estimated_value_loss: 38, currency: "USD", cause: "Rain shower during open drying", provenance_class: "direct_measurement" },
+      });
+      saveQueue(); toast("Crop loss record saved to device offline queue"); renderOffline();
+    };
+    document.querySelectorAll("[data-drop-q]").forEach((b) => {
+      b.onclick = () => {
+        STATE.offlineQueue.splice(Number(b.dataset.dropQ), 1);
+        saveQueue(); renderOffline();
+      };
+    });
+    $("#btn-sync-now").onclick = async () => {
+      if (!STATE.offlineQueue.length) { toast("Queue is already empty"); return; }
+      try {
+        const res = await api("/api/sync/batch", { method: "POST", body: JSON.stringify({ device_id: `field-device-${STATE.user.id}`, operations: STATE.offlineQueue }) });
+        STATE.offlineQueue = [];
+        saveQueue();
+        toast(`Sync complete! Saved: ${res.applied_count}, Duplicates skipped: ${res.duplicate_count}, Conflicts flagged: ${res.conflict_count}`);
+        refreshBadges(); renderOffline();
+      } catch (err) { toast(err.message, "error"); }
+    };
+    document.querySelectorAll("[data-res-cf]").forEach((b) => {
+      b.onclick = async () => {
+        await api(`/api/sync/conflicts/${b.dataset.resCf}/resolve`, {
+          method: "POST",
+          body: JSON.stringify({ resolution: b.dataset.mode, notes: `Resolved by ${STATE.user.id}` }),
+        });
+        toast(`Conflict #${b.dataset.resCf} resolved (${humanLabel(b.dataset.mode)})`);
+        renderOffline(); refreshBadges();
+      };
+    });
+  }
+
 })();
