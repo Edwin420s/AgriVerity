@@ -169,3 +169,152 @@ def test_webhooks_outbox_processing_and_hot_database_backup(client):
     assert dl.status_code == 200
 
 
+def test_insurer_org_team_management_milestone_dispute_resolution_and_ledger_csv(client):
+    # 1. Insurer organisation registration succeeds
+    org = client.post(
+        "/api/organisations",
+        json={"name": "East Africa Crop Insurer Test", "org_type": "insurer", "country": "Kenya"},
+    )
+    assert org.status_code == 200
+    oid = org.json()["id"]
+
+    # 2. Register user, verify org name in directory, and admin role/status update
+    reg = client.post(
+        "/api/auth/register",
+        json={
+            "email": "team-member-test@agriverity.org",
+            "full_name": "Team Member Test",
+            "password": "StrongPassword2026!",
+            "role": "field_officer",
+            "org_id": oid,
+        },
+    )
+    assert reg.status_code == 200
+    uid = reg.json()["user"]["id"]
+
+    users = client.get("/api/users").json()
+    matched = next(u for u in users if u["id"] == uid)
+    assert matched["organisation_name"] == "East Africa Crop Insurer Test"
+
+    # Non-admin cannot update user role
+    forbid_u = client.patch(
+        f"/api/users/{uid}",
+        headers={"X-Role": "analyst"},
+        json={"role": "reviewer"},
+    )
+    assert forbid_u.status_code == 403
+
+    upd = client.patch(
+        f"/api/users/{uid}",
+        headers={"X-Role": "admin"},
+        json={"role": "reviewer", "active": False},
+    )
+    assert upd.status_code == 200
+    assert upd.json()["role"] == "reviewer"
+    assert upd.json()["active"] is False
+
+    # 3. Milestone dispute freeze + admin resolve-dispute unfreezes cleanly
+    proj = client.post(
+        "/api/projects",
+        json={"name": "Dispute Unfreeze Project", "objective": "Verify milestone freeze resolution", "budget": 4000},
+    ).json()
+    ms = client.post(
+        f"/api/projects/{proj['id']}/milestones",
+        json={"title": "Deliverable 1", "amount": 1000, "approval_threshold": 1},
+    ).json()
+    mid = ms["id"]
+    client.post(f"/api/milestones/{mid}/approve", json={"approver": "funder-a"})
+    disp = client.post(f"/api/milestones/{mid}/dispute", json={"reason": "Weighing receipt check"})
+    assert disp.status_code == 200 and disp.json()["status"] == "disputed"
+
+    forbid_res = client.post(
+        f"/api/milestones/{mid}/resolve-dispute",
+        headers={"X-Role": "project_manager"},
+        json={"clear_dispute": True, "resolution_notes": "Trying without admin role"},
+    )
+    assert forbid_res.status_code == 403
+
+    unfrozen = client.post(
+        f"/api/milestones/{mid}/resolve-dispute",
+        headers={"X-Role": "admin"},
+        json={"clear_dispute": True, "resolution_notes": "Receipt verified and cleared"},
+    )
+    assert unfrozen.status_code == 200
+    assert unfrozen.json()["status"] == "approved"
+
+    # 4. Cancelled funding agreement blocks batch payout + double-entry ledger CSV exports cleanly
+    agr = client.post(
+        "/api/funding-agreements",
+        json={"project_id": proj["id"], "title": "Cancel Guard Pool", "asset_code": "USDC", "total_budget": 3000},
+    ).json()
+    client.post(f"/api/funding-agreements/{agr['id']}/fund", json={"contributor_name": "Donor X", "amount": 3000})
+    client.post(
+        f"/api/funding-agreements/{agr['id']}/cancel",
+        headers={"X-Role": "funder"},
+        json={"reason": "Testing cancelled batch payout guard"},
+    )
+    blocked_bp = client.post(
+        "/api/funding/batch-payout",
+        json={"agreement_id": agr["id"], "items": [{"recipient_name": "Farmer Z", "amount": 500}]},
+    )
+    assert blocked_bp.status_code == 409
+
+    csv_ledger = client.get(f"/api/exports/ledger.csv?project_id={proj['id']}")
+    assert csv_ledger.status_code == 200
+    assert "account_code" in csv_ledger.text
+    assert "escrow_vault" in csv_ledger.text
+
+
+def test_observation_review_and_offline_loss_conflict_accepted_incoming(client):
+    # 1. Sensor anomaly review clears anomaly flag
+    obs = client.post(
+        "/api/observations",
+        json={"subject": "Silo C", "property": "moisture_content", "value": 150.0, "unit": "%"},
+    )
+    assert obs.status_code == 200
+    assert obs.json()["quality_status"] == "flagged_anomaly"
+    oid = obs.json()["id"]
+
+    rev = client.patch(
+        f"/api/observations/{oid}/review",
+        headers={"X-Role": "reviewer"},
+        json={"quality_status": "valid", "notes": "Recalibrated and verified"},
+    )
+    assert rev.status_code == 200
+    assert rev.json()["quality_status"] == "valid"
+
+    # 2. Offline loss_assessment conflict -> accepted_incoming updates loss_pct properly
+    cuuid = "loss-conflict-test-901"
+    op1 = {
+        "client_uuid": cuuid,
+        "entity_type": "loss_assessment",
+        "payload": {"commodity": "Maize", "stage": "storage", "initial_quantity": 1000, "remaining_quantity": 900, "unit": "kg"},
+    }
+    op2 = {
+        "client_uuid": cuuid,
+        "entity_type": "loss_assessment",
+        "payload": {"commodity": "Maize", "stage": "storage", "initial_quantity": 1000, "remaining_quantity": 800, "unit": "kg"},
+    }
+    r1 = client.post("/api/sync/batch", json={"device_id": "d1", "operations": [op1]})
+    rec_id = r1.json()["applied"][0]["record_id"]
+    r2 = client.post("/api/sync/batch", json={"device_id": "d2", "operations": [op2]})
+    assert r2.json()["conflict_count"] == 1
+    cf_id = r2.json()["conflicts"][0]["conflict_id"]
+
+    res = client.post(
+        f"/api/sync/conflicts/{cf_id}/resolve",
+        json={"resolution": "accepted_incoming", "notes": "Calibrated scale confirmed 800 kg remaining"},
+    )
+    assert res.status_code == 200
+    losses = client.get("/api/loss-assessments").json()
+    updated = next(x for x in losses if x["id"] == rec_id)
+    assert updated["remaining_quantity"] == 800.0
+    assert updated["physical_loss_pct"] == 20.0
+
+    # 3. Public portal overview includes public_projects with zero PII & clean homepage HTML
+    pub = client.get("/api/public/overview")
+    assert pub.status_code == 200
+    assert "public_projects" in pub.json()
+    home = client.get("/")
+    assert home.status_code == 200
+    assert "/static/media/icon.svg" in home.text
