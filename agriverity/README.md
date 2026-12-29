@@ -132,3 +132,217 @@ AgriVerity is designed to earn institutional trust from day one:
 
 ---
 
+# Part II — Technical Architecture, Setup & Verification Guide
+
+## Quick Start (One-Command Demo Launch)
+
+### Prerequisites
+- **Python 3.11+** (verified on Python 3.12 and 3.15)
+- **Optional (smart contract compilation/testing)**: Rust toolchain (`cargo`, `wasm32v1-none` target) & Stellar CLI (`stellar`)
+
+### Local Setup & One-Command Start
+
+```bash
+cd agriverity && python3 -m venv .venv && .venv/bin/pip install -r requirements.txt && cp -n .env.example .env && .venv/bin/python scripts/seed_demo.py && .venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000
+```
+
+Once running, open:
+- **Web Application (Public Portal & Workspaces)**: http://127.0.0.1:8000
+- **Interactive OpenAPI / Swagger Docs**: http://127.0.0.1:8000/docs
+- **Health Check Endpoint**: http://127.0.0.1:8000/health
+
+> To reset the local demo database cleanly at any time, run: `.venv/bin/python scripts/seed_demo.py --force`
+
+---
+
+## Docker Compose Deployment
+
+```bash
+cd agriverity
+cp -n .env.example .env
+docker compose up --build
+```
+
+The container automatically runs the idempotent seed script on startup, persists data in a named Docker volume (`agriverity_data`), and exposes a built-in `/health` container healthcheck on port `8000`.
+
+---
+
+## Environment Variables (No Secrets Included)
+
+Copy `.env.example` to `.env`. All pre-populated contract IDs are public Stellar Testnet addresses; **no private keys or secrets are committed anywhere in this repository**.
+
+| Variable | Default (`.env.example`) | Purpose |
+|---|---|---|
+| `DATABASE_URL` | `sqlite:///./data/agriverity.db` | Relational operational database path (PostgreSQL-compatible DDL) |
+| `UPLOADS_DIR` | `./data/uploads` | Off-chain storage for SHA-256 checksummed evidence files & backups |
+| `AUTH_ENABLED` | `true` | Enforces signed Bearer JWT on protected workspace APIs (public portal remains open) |
+| `JWT_SECRET` | `change-this-to-a-long-random-secret-in-production` | HS256 JWT signing secret (replace with 32+ byte random value in production) |
+| `JWT_EXP_MINUTES` | `720` | Access token lifetime in minutes |
+| `ALLOWED_ORIGINS` | `http://127.0.0.1:8000,http://localhost:8000` | Explicit CORS origin whitelist |
+| `RATE_LIMIT_PER_MINUTE` | `300` | Sliding-window per-client request rate limit |
+| `STELLAR_ENABLED` | `true` | Enables Stellar/Soroban settlement verification & audit seal integration |
+| `STELLAR_NETWORK` | `testnet` | Target settlement network (`testnet` or `mainnet`) |
+| `STELLAR_RPC_URL` | `https://soroban-testnet.stellar.org` | Soroban JSON-RPC endpoint |
+| `STELLAR_HORIZON_URL` | `https://horizon-testnet.stellar.org` | Stellar Horizon REST endpoint |
+| `STELLAR_PROJECT_REGISTRY_ID` | `CCAFVUFIBP3J2FBSXLLABCSZDQOLN2CKYQLD4UBUYIACIUSQMPB25VRI` | Deployed `ProjectRegistry` contract ID |
+| `STELLAR_EVIDENCE_VERIFICATION_ID` | `CCBMITRWFER6CIRXRCKP3RYIMCVHS5N77JVVVHAXLM5EIYCLT4EVKAXU` | Deployed `EvidenceVerificationRegistry` contract ID |
+| `STELLAR_FUNDING_ESCROW_ID` | `CDCVWID4FFPJYI5YW32JUDQ7WRVSHKBSYPG5Y7L2PSKRTFWQXHYXMDTN` | Deployed `FundingEscrow` contract ID |
+| `STELLAR_NATIVE_SAC_ID` | `CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC` | Native XLM Stellar Asset Contract (SAC) |
+| `STELLAR_SIGNER_MODE` | `external` | Non-custodial external signing mode (`external` or local `cli_testnet`) |
+
+---
+
+## System Architecture & Trust Boundaries
+
+AgriVerity uses a clean **domain-driven modular monolith** paired with a **3-contract Rust Soroban settlement suite** and a zero-build **Offline-First Progressive Web App**:
+
+```text
+┌──────────────────────────────────────────────────────────────────────────────┐
+│ Experience Layer: Responsive Offline-First Web App (HTML/CSS/SVG/JS + SW)    │
+│ Public Transparency Portal · Split-Screen Auth · 15 Role-Scoped Modules      │
+└───────────────────────────────────┬──────────────────────────────────────────┘
+                                    │ HTTPS / REST / OpenAPI + Bearer JWT + Idempotency
+┌───────────────────────────────────▼──────────────────────────────────────────┐
+│ Security & API Boundary (app/main.py, app/security.py, app/schemas.py)       │
+│ PBKDF2-SHA256 · HS256 JWT (JTI Revocation) · 7-Role RBAC · Tenant Checks     │
+│ OWASP Security Headers · Sliding-Window Rate Limiter · Strict Pydantic v2    │
+└───────────────────────────────────┬──────────────────────────────────────────┘
+                                    │
+┌───────────────────────────────────▼──────────────────────────────────────────┐
+│ 15 Modular Business Domains (app/domains/)                                   │
+│ identity · reference · evidence · loss_diagnosis · interventions · projects  │
+│ traceability (GS1 EPCIS 2.0) · observations (OGC SensorThings 2.0)           │
+│ evaluation (DiD/ROI/Sensitivity) · verification (Independence/Disputes)      │
+│ finance (Double-Entry/Escrow/RBF/Pools/Reversals) · offline_sync · ai · ops  │
+└───────────────────┬───────────────────────────────┬──────────────────────────┘
+                    │                               │
+┌───────────────────▼────────────────┐   ┌──────────▼──────────────────────────┐
+│ Normalized Relational DB (28 tbl)  │   │ Settlement & Audit Integration      │
+│ SQLite (WAL, FK=ON) / PG-ready DDL │   │ app/integrations/stellar.py         │
+│ Transactional Outbox + Audit Log   │   │ Wallets · Assets · SEP Anchors      │
+│ Checksummed Off-Chain File Vault   │   │ Live RPC/Horizon Verifier · Indexer │
+└────────────────────────────────────┘   └──────────┬──────────────────────────┘
+                                                    │ Soroban RPC / Horizon
+                                         ┌──────────▼──────────────────────────┐
+                                         │ Modular Soroban Smart Contracts     │
+                                         │ 1. ProjectRegistry                  │
+                                         │ 2. EvidenceVerificationRegistry     │
+                                         │ 3. FundingEscrow (SAC + RBF + Pool) │
+                                         └─────────────────────────────────────┘
+```
+
+### Core On-Chain vs. Off-Chain Principle
+- **Off-Chain (Private & Operational)**: Farmer details, organisation records, raw uploaded PDFs/CSVs, sensor streams, budgets, and detailed case dossiers remain strictly off-chain in the relational database and protected file storage.
+- **On-Chain (Shared Accountability & Settlement)**: Versioned project policy hashes, tamper-evident SHA-256 evidence manifests, accredited independent verifier attestations, dispute flags, multi-party milestone approvals, SAC escrow custody, graduated RBF calculations, proportional pool refunds, and atomic batch payouts.
+- **Physical Truth Rule**: Cryptographic seals prove record integrity and enforce escrow rules — they never substitute for independent human field verification.
+
+---
+
+## Live Settlement & Verification Proof
+
+All three modular Rust Soroban contracts (`soroban-sdk = "23.5.3"`, target `wasm32v1-none`) are compiled, tested, and verified end-to-end on **Stellar Testnet** (complete log of all 18 confirmed transaction hashes in [`testnet_deployment.json`](testnet_deployment.json) and [`docs/STELLAR_INTEGRATION.md`](docs/STELLAR_INTEGRATION.md)):
+
+| Contract | Stellar Testnet Contract ID | Public Explorer |
+|---|---|---|
+| **`ProjectRegistry`** | `CCAFVUFIBP3J2FBSXLLABCSZDQOLN2CKYQLD4UBUYIACIUSQMPB25VRI` | [Inspect Contract ↗](https://stellar.expert/explorer/testnet/contract/CCAFVUFIBP3J2FBSXLLABCSZDQOLN2CKYQLD4UBUYIACIUSQMPB25VRI) |
+| **`EvidenceVerificationRegistry`** | `CCBMITRWFER6CIRXRCKP3RYIMCVHS5N77JVVVHAXLM5EIYCLT4EVKAXU` | [Inspect Contract ↗](https://stellar.expert/explorer/testnet/contract/CCBMITRWFER6CIRXRCKP3RYIMCVHS5N77JVVVHAXLM5EIYCLT4EVKAXU) |
+| **`FundingEscrow`** *(Escrow + Graduated RBF + Coop Pool + Batch Payout)* | `CDCVWID4FFPJYI5YW32JUDQ7WRVSHKBSYPG5Y7L2PSKRTFWQXHYXMDTN` | [Inspect Contract ↗](https://stellar.expert/explorer/testnet/contract/CDCVWID4FFPJYI5YW32JUDQ7WRVSHKBSYPG5Y7L2PSKRTFWQXHYXMDTN) |
+| **Native XLM SAC** *(Testnet Settlement Asset)* | `CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC` | [Inspect Asset Contract ↗](https://stellar.expert/explorer/testnet/contract/CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC) |
+
+### Highlighted End-to-End Confirmed Testnet Transactions (18 Total)
+- **Register Project #1 (Nakuru Maize)**: [`9bcc5d4a5219b1cf84cb76499cb12c18f2a31ac679622d14eddf9459318dc01f`](https://stellar.expert/explorer/testnet/tx/9bcc5d4a5219b1cf84cb76499cb12c18f2a31ac679622d14eddf9459318dc01f)
+- **SHA-256 Evidence Commitment #1**: [`be50f6f478cc2180c8822016a0a53f71c7dca7f00488d404f2b2861663db820c`](https://stellar.expert/explorer/testnet/tx/be50f6f478cc2180c8822016a0a53f71c7dca7f00488d404f2b2861663db820c)
+- **Independent Verifier Attestation (Approved: 18.5% → 7.2% loss)**: [`4e8cf2686da2e9ea9accd3cfc021b3c3ba8a87d94618e85339f227ebe2d350ca`](https://stellar.expert/explorer/testnet/tx/4e8cf2686da2e9ea9accd3cfc021b3c3ba8a87d94618e85339f227ebe2d350ca)
+- **Cooperative Co-Funding Pool Deposits (7 XLM Funder + 3 XLM Coop Match)**: [`54ffbf0dce37949ebe66f9d264ae5b4544eeb02f204dca804e6aea71e9aebdb9`](https://stellar.expert/explorer/testnet/tx/54ffbf0dce37949ebe66f9d264ae5b4544eeb02f204dca804e6aea71e9aebdb9) & [`65c9f368fd63b78b8c3c85cd3614540b6f41653e119d13b59d2cf95fb4130084`](https://stellar.expert/explorer/testnet/tx/65c9f368fd63b78b8c3c85cd3614540b6f41653e119d13b59d2cf95fb4130084)
+- **Cross-Contract Verified RBF Payout (5 XLM transferred from Escrow SAC to Cooperative)**: [`620dc45f12b1e3bf8fafef89647a875152af46654aff07ab627d67f892659f1a`](https://stellar.expert/explorer/testnet/tx/620dc45f12b1e3bf8fafef89647a875152af46654aff07ab627d67f892659f1a)
+
+---
+
+## Open Standards & Interoperability
+
+- **GS1 EPCIS 2.0 JSON-LD**: `GET /api/lots/{id}/epcis` and `POST /api/lots/{id}/epcis` for standards-compliant supply-chain event exchange.
+- **OGC SensorThings API 2.0**: `GET /api/sensorthings/v2.0` and `POST /api/sensorthings/v2.0/Observations` for calibrated IoT and laboratory telemetry.
+- **FAO FLW & WRI FLW Protocol Alignment**: 13 value-chain stages keeping physical quantity, quality grade, economic value, and material destinations explicitly distinct.
+- **Accounting & Spreadsheet Exports**: `GET /api/exports/loss-assessments.csv`, `POST /api/imports/loss-assessments.csv`, `GET /api/exports/ledger.csv`, and `GET /api/projects/{id}/impact-report?format=markdown`.
+- **HMAC-SHA256 Webhooks & Transactional Outbox**: Reliable event notification delivery for cooperative ERPs and donor portals.
+
+---
+
+## Security, Financial Invariants & Data Governance
+
+- **Authentication & Access Control**: Salted PBKDF2-HMAC-SHA256 password hashing (200,000 iterations), HS256 JWT tokens with JTI revocation on logout, 7-role RBAC matrix, and organisation tenant isolation.
+- **HTTP & API Hardening**: OWASP headers (`X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`, strict `Content-Security-Policy`), sliding-window rate limiting, and HTTP `Idempotency-Key` deduplication.
+- **Non-Custodial Key Hygiene**: Public addresses (`G...` / `C...`) only; secret keys (`S...`) are rejected at validation (`422`) and never stored anywhere.
+- **Financial & Assurance Invariants**: Strict double-entry trial balance (`Debits == Credits`), immutable reversing entries, checks-effects-interactions anti-double-release guards, verifier independence enforcement (both backend and contract levels), automatic dispute freezes, and overflow-checked Soroban arithmetic.
+
+---
+
+## Automated Verification & Testing
+
+```bash
+# 1. Run all 30 automated Python backend, security, escrow, RBF, offline-sync & interop tests
+cd agriverity && .venv/bin/pytest -v tests
+
+# 2. Run all 9 Rust Soroban smart-contract unit, adversarial & cross-contract RBF tests
+cargo test --manifest-path agriverity/contracts/Cargo.toml
+
+# 3. Compile optimized Soroban WASM release binaries
+cargo build --manifest-path agriverity/contracts/Cargo.toml --target wasm32v1-none --release
+
+# 4. Verify a live Stellar Testnet payout transaction via API (with server running on :8000)
+curl -s http://127.0.0.1:8000/api/stellar/tx/620dc45f12b1e3bf8fafef89647a875152af46654aff07ab627d67f892659f1a/verify
+```
+
+---
+
+## Repository Structure & Documentation Index
+
+```text
+agriverity/
+├── app/
+│   ├── main.py                  # FastAPI application & OpenAPI routes (50+ endpoints)
+│   ├── config.py                # Environment configuration & boundaries
+│   ├── db.py                    # 28-table normalized relational schema (WAL + FK)
+│   ├── schemas.py               # Strict Pydantic v2 validation models
+│   ├── security.py              # PBKDF2-SHA256, HS256 JWT + JTI revocation, RBAC, OWASP headers
+│   ├── domains/                 # 15 modular business domains (evidence, losses, finance, etc.)
+│   ├── integrations/stellar.py  # Settlement verification, asset/anchor registries, event indexer
+│   └── static/                  # Zero-build Offline-First PWA (HTML, CSS, SVG charts, JS, SW)
+├── contracts/                   # 3-crate Rust Soroban workspace (wasm32v1-none)
+│   ├── project-registry/
+│   ├── evidence-verification/
+│   └── funding-escrow/
+├── scripts/
+│   ├── seed_demo.py             # Idempotent seed loader (--force to cleanly rebuild)
+│   └── deploy_testnet.sh        # Reproducible Testnet deployment & invocation script
+├── tests/                       # 30 automated Python tests across 7 test modules
+├── docs/                        # Complete product, architecture, security & launch documentation
+├── testnet_deployment.json      # Public Testnet contract IDs & 18 confirmed tx hashes
+├── Dockerfile & docker-compose.yml
+└── LICENSE                      # Apache-2.0
+```
+
+### Detailed Documentation
+- [`docs/PRODUCT_SCOPE.md`](docs/PRODUCT_SCOPE.md) — Scientific rigor, 7 evidence classes & 13 value-chain stages
+- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — System design, Architecture Decision Records (ADRs) & FMEA
+- [`docs/API_AND_INTEROPERABILITY.md`](docs/API_AND_INTEROPERABILITY.md) — GS1 EPCIS 2.0, OGC SensorThings 2.0, Offline Sync & CSV specs
+- [`docs/SECURITY_AND_THREAT_MODEL.md`](docs/SECURITY_AND_THREAT_MODEL.md) — OWASP ASVS controls & smart-contract threat model
+- [`docs/STELLAR_INTEGRATION.md`](docs/STELLAR_INTEGRATION.md) — Full 18-step live Testnet verification proof & deployment guide
+- [`docs/DATA_GOVERNANCE.md`](docs/DATA_GOVERNANCE.md) — Privacy boundaries, licensing & integrity policies
+- [`docs/IMPLEMENTATION_STATUS.md`](docs/IMPLEMENTATION_STATUS.md) — Complete capability verification matrix & honest boundaries
+- [`docs/ADVERT_AND_LAUNCH_KIT.md`](docs/ADVERT_AND_LAUNCH_KIT.md) — Commercial positioning, visuals & demo storyboard
+- [`contracts/README.md`](contracts/README.md) — Smart contract workspace reference
+
+---
+
+## Honest Scope, Disclosures & Roadmap
+
+- **Cited Public Research vs. Illustrative Pilots**: Global research entries accurately cite real public FAO, Ceres2030, IFPRI, APHLIS, and WRI literature with original licences. Demo pilot projects, lots, evaluations, warehouse receipts, insurance claims, and escrow pools are clearly labelled **`[Demo Pilot]` / `Illustrative Demo`** and must never be misrepresented as empirical field impact.
+- **Regulated Local Fiat Off-Ramps**: The payment corridor capability registry and FX/fee accounting are implemented end-to-end; live conversion into local fiat rails (M-Pesa B2C, bank EFT) requires commercial agreements and KYC/AML onboarding with licensed local payment anchors/PSPs.
+- **Mainnet Institutional Custody**: Smart contracts are compiled, adversarially tested (9/9 Rust tests), and verified live on Stellar Testnet; obtain an independent external smart-contract security audit and institutional multi-signature signers before routing real mainnet funds.
+
+---
+
+## License
+
+Apache License 2.0 — see [`LICENSE`](LICENSE).
