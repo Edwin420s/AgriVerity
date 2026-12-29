@@ -831,6 +831,382 @@ def seed(force: bool = False) -> None:
         SEED_ACTOR,
     )
 
+    # 9. Impact Evaluations (Treated vs Control + Matched Comparison + ROI + Climate Savings)
+    eval1 = evaluation.create_evaluation(
+        {
+            "project_id": p1["id"],
+            "indicator": "Maize 6-month storage physical loss rate [Demo Pilot]",
+            "unit": "%",
+            "design": "difference_in_differences",
+            "baseline_value": 18.5,
+            "followup_value": 7.2,
+            "control_baseline_value": 18.0,
+            "control_followup_value": 17.3,
+            "sample_size": 120,
+            "comparison_group": "Matched neighbouring non-participating cooperative (60 households)",
+            "uncertainty_pct": 7.5,
+            "additional_saleable_qty_kg": 28250,
+            "realized_price_per_kg": 0.44,
+            "intervention_capex": 4800,
+            "annual_opex": 950,
+            "environmental_co2e_saved_kg": 14125,
+            "environmental_water_saved_l": 22600000,
+            "confounding_factors": "Seasonal rainfall variation controlled via matched neighbouring cooperative.",
+            "notes": "Illustrative demonstration evaluation modelling realistic Ceres2030 ranges.",
+        },
+        SEED_ACTOR,
+    )
+    eval2 = evaluation.create_evaluation(
+        {
+            "project_id": p2["id"],
+            "indicator": "Irish Potato transit bruising & cull rate [Demo Pilot]",
+            "unit": "%",
+            "design": "matched_comparison",
+            "baseline_value": 22.0,
+            "followup_value": 11.4,
+            "control_baseline_value": 21.5,
+            "control_followup_value": 20.8,
+            "sample_size": 85,
+            "comparison_group": "Non-crate woven-sack consignments on same Ol Kalou–Nairobi corridor",
+            "uncertainty_pct": 8.0,
+            "additional_saleable_qty_kg": 12720,
+            "realized_price_per_kg": 0.39,
+            "intervention_capex": 6500,
+            "annual_opex": 1200,
+            "environmental_co2e_saved_kg": 4450,
+            "environmental_water_saved_l": 3680000,
+            "confounding_factors": "Road conditions matched across identical dispatch week.",
+            "notes": "Illustrative potato corridor evaluation pending final independent sign-off.",
+        },
+        SEED_ACTOR,
+    )
+
+    # 10. Tamper-Evident Audit Seals + Independent Verification Cases (1 Approved, 1 Ready for Reviewer!)
+    cm_eval = stellar.create_commitment("evaluation", eval1["id"], SEED_ACTOR, submit_to_chain=False)
+    cm_ev2 = stellar.create_commitment("evidence", ev2["id"], SEED_ACTOR, submit_to_chain=False)
+    cm_eval2 = stellar.create_commitment("evaluation", eval2["id"], SEED_ACTOR, submit_to_chain=False)
+
+    ver_case = verification.create_verification(
+        {
+            "project_id": p1["id"],
+            "subject_type": "evaluation",
+            "subject_id": eval1["id"],
+            "commitment_id": cm_eval["id"],
+            "requested_by": "manager@nakuru-coop.org",
+            "requested_by_org": org_coop["name"],
+            "reviewer": "Dr. Amina Ochieng",
+            "reviewer_org": org_verifier["name"],
+            "standard": "AgriVerity-ISO17020-Aligned-V1",
+            "evidence_ids": [ev1["id"], ev2["id"]],
+            "baseline_loss_bps": 1850,
+            "achieved_loss_bps": 720,
+            "notes": "Illustrative end-to-end verification case linking maize storage results to outcome payout.",
+        },
+        SEED_ACTOR,
+    )
+    verification.update_checklist(
+        ver_case["id"],
+        [
+            {"item": "Baseline measurement provenance checked", "passed": True},
+            {"item": "Follow-up sampling & methodology verified", "passed": True},
+            {"item": "Attached weighing & lab file checksums intact", "passed": True},
+            {"item": "Reviewer independence confirmed (no conflict of interest)", "passed": True},
+        ],
+        {"id": "verifier@assurance-ea.org", "role": "reviewer", "org_id": org_verifier["id"]},
+    )
+    verification.record_decision(
+        ver_case["id"],
+        {
+            "decision": "approved",
+            "reviewer": "Dr. Amina Ochieng",
+            "reviewer_org": org_verifier["name"],
+            "rationale": "Independently audited moisture logs, 200-bag weighing sample, and matched control comparison; verified 11.30 percentage-point loss reduction.",
+        },
+        {"id": "verifier@assurance-ea.org", "role": "reviewer", "org_id": org_verifier["id"]},
+    )
+
+    ver_case2 = verification.create_verification(
+        {
+            "project_id": p2["id"],
+            "subject_type": "evaluation",
+            "subject_id": eval2["id"],
+            "commitment_id": cm_eval2["id"],
+            "requested_by": "manager@nakuru-coop.org",
+            "requested_by_org": org_potato["name"],
+            "reviewer": "",
+            "reviewer_org": "",
+            "standard": "AgriVerity-ISO17020-Aligned-V1",
+            "evidence_ids": [ev3["id"], ev6["id"]],
+            "baseline_loss_bps": 2200,
+            "achieved_loss_bps": 1140,
+            "notes": "Ready for independent reviewer inspection: Ol Kalou crate trial achieved 10.6 percentage-point bruising reduction.",
+        },
+        SEED_ACTOR,
+    )
+
+    # 11. Conditional Escrow Pools, Milestones, Warehouse Receipts & Crop Insurance Claims
+    agr1 = finance.create_funding_agreement(
+        {
+            "project_id": p1["id"],
+            "title": "Nakuru Maize Hermetic Storage Co-Funding & Outcome Pool",
+            "funder_name": org_funder["name"],
+            "funder_stellar_address": "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5",
+            "implementer_name": org_coop["name"],
+            "implementer_stellar_address": "GDQOE23CFSUMSVQK4Y5JHPPYK73VYCNHZHA7ENKCV37P6SUEO6XQBKPP",
+            "asset_code": "USDC",
+            "total_budget": 18000,
+            "approval_threshold": 2,
+            "deadline_ledger": 9500000,
+            "rbf_enabled": True,
+            "rbf_min_reduction_bps": 400,
+            "rbf_full_reduction_bps": 1000,
+            "is_cooperative_pool": True,
+        },
+        SEED_ACTOR,
+    )
+    finance.fund_agreement(
+        agr1["id"],
+        {
+            "contributor_name": org_funder["name"],
+            "contributor_stellar_address": "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5",
+            "amount": 13500,
+            "external_reference": "GRANT-2026-GFLIF-01",
+        },
+        SEED_ACTOR,
+    )
+    finance.fund_agreement(
+        agr1["id"],
+        {
+            "contributor_name": "Nakuru Growers Cooperative Matching Pool",
+            "contributor_stellar_address": "GDQOE23CFSUMSVQK4Y5JHPPYK73VYCNHZHA7ENKCV37P6SUEO6XQBKPP",
+            "amount": 4500,
+            "external_reference": "COOP-MATCH-2026-01",
+        },
+        SEED_ACTOR,
+    )
+
+    ms1 = projects.add_milestone(
+        p1["id"],
+        {
+            "agreement_id": agr1["id"],
+            "sequence_no": 1,
+            "title": "Procurement & Delivery of 200 Hermetic Bags + Moisture Meter",
+            "amount": 5000,
+            "currency": "USDC",
+            "recipient_name": "Rift Agri-Supplies Ltd",
+            "approval_threshold": 2,
+            "is_rbf": False,
+        },
+        SEED_ACTOR,
+    )
+    projects.approve_milestone(ms1["id"], "funder@impactfund.org", "Delivery receipts checked.", SEED_ACTOR)
+    projects.approve_milestone(ms1["id"], "verifier@assurance-ea.org", "Physical stock inspected.", SEED_ACTOR)
+    finance.release_milestone_funds(ms1["id"], agr1["id"], SEED_ACTOR)
+
+    ms2 = projects.add_milestone(
+        p1["id"],
+        {
+            "agreement_id": agr1["id"],
+            "sequence_no": 2,
+            "title": "Verified 6-Month Loss Reduction Outcome Payout",
+            "amount": 8000,
+            "currency": "USDC",
+            "recipient_name": org_coop["name"],
+            "recipient_stellar_address": "GDQOE23CFSUMSVQK4Y5JHPPYK73VYCNHZHA7ENKCV37P6SUEO6XQBKPP",
+            "approval_threshold": 2,
+            "is_rbf": True,
+            "verification_case_id": ver_case["id"],
+        },
+        SEED_ACTOR,
+    )
+    projects.approve_milestone(ms2["id"], "funder@impactfund.org", "Verified loss reduction meets full outcome target.", SEED_ACTOR)
+
+    # Funding Agreement & Milestones for Project #2 (Nyandarua Potatoes)
+    agr2 = finance.create_funding_agreement(
+        {
+            "project_id": p2["id"],
+            "title": "Nyandarua Potato Crate & Packhouse Outcome Escrow",
+            "funder_name": org_funder["name"],
+            "implementer_name": org_potato["name"],
+            "asset_code": "USDC",
+            "total_budget": 14500,
+            "approval_threshold": 2,
+            "deadline_ledger": 9800000,
+            "rbf_enabled": True,
+            "rbf_min_reduction_bps": 400,
+            "rbf_full_reduction_bps": 1000,
+            "is_cooperative_pool": False,
+        },
+        SEED_ACTOR,
+    )
+    finance.fund_agreement(
+        agr2["id"],
+        {
+            "contributor_name": org_funder["name"],
+            "amount": 14500,
+            "external_reference": "GRANT-2026-NYD-02",
+        },
+        SEED_ACTOR,
+    )
+    projects.add_milestone(
+        p2["id"],
+        {
+            "agreement_id": agr2["id"],
+            "sequence_no": 1,
+            "title": "Verified Crate Transit Loss Reduction Payout (Awaiting Reviewer Sign-Off)",
+            "amount": 6500,
+            "currency": "USDC",
+            "recipient_name": org_potato["name"],
+            "approval_threshold": 2,
+            "is_rbf": True,
+            "verification_case_id": ver_case2["id"],
+        },
+        SEED_ACTOR,
+    )
+
+    # Warehouse Receipts (1 custody-verified, 1 custody-pending to demonstrate legal title gating)
+    finance.create_warehouse_receipt(
+        {
+            "lot_id": lot1["id"],
+            "receipt_number": "WR-KE-NAK-2026-001",
+            "custodian_name": "Nakuru Certified Grain Warehouse Ltd",
+            "custodian_licence": "WRSC-KE-2026-088",
+            "stored_quantity": 10000,
+            "unit": "kg",
+            "quality_grade": "Grade A",
+            "lien_holder": "Rift Cooperative Credit Union",
+            "insured": True,
+            "legal_enforceability_verified": True,
+        },
+        SEED_ACTOR,
+    )
+    finance.create_warehouse_receipt(
+        {
+            "lot_id": lot3["id"],
+            "receipt_number": "WR-GH-KUM-2026-003",
+            "custodian_name": "Ashanti Community Cool-Bay Facility",
+            "custodian_licence": "",
+            "stored_quantity": 2500,
+            "unit": "kg",
+            "quality_grade": "Grade A",
+            "insured": False,
+            "legal_enforceability_verified": False,
+        },
+        SEED_ACTOR,
+    )
+
+    # Crop Insurance Claim (ready for insurer assessor review!)
+    finance.create_insurance_claim(
+        {
+            "project_id": p2["id"],
+            "policy_reference": "POL-AGRI-KE-2026-412",
+            "insurer_name": "East Africa Crop Protect Insurance (Demo)",
+            "event_description": "Heavy unseasonal hailstorm delayed Ol Kalou road evacuation by 14 hours, causing moisture bruising on 1.1 tonnes of Grade B potatoes.",
+            "claimed_loss_amount": 1180,
+            "currency": "USD",
+            "evidence_ids": [ev3["id"]],
+        },
+        SEED_ACTOR,
+    )
+
+    # Attach verified public ledger deployment metadata (real Contract IDs & TX hashes)
+    deploy_file = Path(__file__).resolve().parents[1] / "testnet_deployment.json"
+    if deploy_file.exists():
+        dep = json.loads(deploy_file.read_text(encoding="utf-8"))
+        accts = dep.get("accounts", {})
+        contracts = dep.get("contracts", {})
+        txs = dep.get("transactions", {})
+        ts = now_iso()
+
+        with transaction() as c:
+            c.execute(
+                "UPDATE projects SET stellar_project_id=1, stellar_tx_hash=? WHERE id=?",
+                (txs.get("register_project", ""), p1["id"]),
+            )
+            c.execute(
+                "UPDATE verification_cases SET stellar_case_id=1, stellar_tx_hash=? WHERE id=?",
+                (txs.get("record_verification", ""), ver_case["id"]),
+            )
+            c.execute(
+                "UPDATE funding_agreements SET stellar_agreement_id=1, stellar_contract_id=?, stellar_tx_hash=?, funder_stellar_address=?, implementer_stellar_address=? WHERE id=?",
+                (
+                    contracts.get("funding_escrow", ""),
+                    txs.get("create_agreement", ""),
+                    accts.get("funder", ""),
+                    accts.get("cooperative", ""),
+                    agr1["id"],
+                ),
+            )
+            c.execute(
+                "UPDATE chain_commitments SET contract_id=?, on_chain_id=1, tx_hash=?, chain_status='confirmed', ledger_sequence=6452117, updated_at=? WHERE id=?",
+                (
+                    contracts.get("evidence_verification", ""),
+                    txs.get("commit_evidence", ""),
+                    ts,
+                    cm_eval["id"],
+                ),
+            )
+            c.execute(
+                "UPDATE project_milestones SET stellar_milestone_id=1, stellar_tx_hash=? WHERE id=?",
+                (txs.get("release_rbf_milestone", ""), ms1["id"]),
+            )
+            for topic, cid_key, tx_key, ledger_no in [
+                ("proj_reg", "project_registry", "register_project", 6452108),
+                ("ver_auth", "evidence_verification", "authorize_verifier", 6452111),
+                ("ev_comm", "evidence_verification", "commit_evidence", 6452117),
+                ("ver_dec", "evidence_verification", "record_verification", 6452212),
+                ("agr_new", "funding_escrow", "create_agreement", 6452216),
+                ("esc_fund", "funding_escrow", "fund_by_funder", 6452221),
+                ("esc_fund", "funding_escrow", "fund_by_coop_pool", 6452225),
+                ("ms_rel", "funding_escrow", "release_rbf_milestone", 6453850),
+            ]:
+                tx_h = txs.get(tx_key, "")
+                if tx_h:
+                    c.execute(
+                        """INSERT OR IGNORE INTO indexed_chain_events(
+                            network, contract_id, event_topic, tx_hash, ledger_sequence,
+                            payload_json, reconciled, indexed_at
+                        ) VALUES('testnet', ?, ?, ?, ?, ?, 1, ?)""",
+                        (
+                            contracts.get(cid_key, ""),
+                            topic,
+                            tx_h,
+                            ledger_no,
+                            json.dumps({"action": tx_key, "network": "testnet"}),
+                            ts,
+                        ),
+                    )
+
+        for label, acct_type, pk in [
+            ("AgriVerity Governance Operations Account", "operational", accts.get("admin", "")),
+            ("Global Impact Fund Escrow Treasury", "funder", accts.get("funder", "")),
+            ("East Africa Agri-Assurance Verifier Account", "verifier", accts.get("verifier", "")),
+            ("Nakuru Growers Cooperative Treasury", "cooperative_treasury", accts.get("cooperative", "")),
+        ]:
+            if pk:
+                try:
+                    stellar.register_wallet(
+                        {
+                            "label": label,
+                            "account_type": acct_type,
+                            "public_key": pk,
+                            "network": "testnet",
+                            "multisig_threshold": 2 if acct_type in ("funder", "cooperative_treasury") else 1,
+                            "signers": ["primary_key", "co_signer"] if acct_type in ("funder", "cooperative_treasury") else ["primary_key"],
+                            "sponsored": acct_type == "cooperative_treasury",
+                        },
+                        SEED_ACTOR,
+                    )
+                except Exception:
+                    pass
+
+    print(
+        f"AgriVerity seeded successfully! "
+        f"6 cited global research sources, 4 interventions, 3 end-to-end demo pilot projects, "
+        f"3 harvest batches, 2 calibrated sensors + 3 observations, 2 impact evaluations, "
+        f"2 independent review cases, 2 escrow agreements, 2 warehouse receipts, 1 insurance claim, "
+        f"and {len([cm_eval, cm_ev2, cm_eval2])} audit seals."
+    )
 
 
 if __name__ == "__main__":
