@@ -7,7 +7,7 @@
 *An end-to-end agricultural post-harvest loss intelligence, harvest-to-market traceability, independent field verification, and conditional outcomes-financing platform — built for cooperatives, agribusinesses, impact investors, donors, researchers, and auditors.*
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-146c43.svg)](LICENSE)
-[![Python Tests](https://img.shields.io/badge/Python%20Tests-30%20Passing-146c43.svg)](#automated-verification--testing)
+[![Python Tests](https://img.shields.io/badge/Python%20Tests-31%20Passing-146c43.svg)](#automated-verification--testing)
 [![Smart Contract Tests](https://img.shields.io/badge/Soroban%20Contract%20Tests-9%20Passing-1a56a8.svg)](#automated-verification--testing)
 [![Live Testnet Proof](https://img.shields.io/badge/Settlement%20Proof-18%20Confirmed%20TXs-146c43.svg)](#live-settlement--verification-proof)
 
@@ -280,7 +280,7 @@ All three modular Rust Soroban contracts (`soroban-sdk = "23.5.3"`, target `wasm
 ## Automated Verification & Testing
 
 ```bash
-# 1. Run all 30 automated Python backend, security, escrow, RBF, offline-sync & interop tests
+# 1. Run all 31 automated Python backend, security, escrow, RBF, offline-sync & interop tests
 cd agriverity && .venv/bin/pytest -v tests
 
 # 2. Run all 9 Rust Soroban smart-contract unit, adversarial & cross-contract RBF tests
@@ -315,7 +315,7 @@ agriverity/
 ├── scripts/
 │   ├── seed_demo.py             # Idempotent seed loader (--force to cleanly rebuild)
 │   └── deploy_testnet.sh        # Reproducible Testnet deployment & invocation script
-├── tests/                       # 30 automated Python tests across 7 test modules
+├── tests/                       # 31 automated Python tests across 7 test modules
 ├── docs/                        # Complete product, architecture, security & launch documentation
 ├── testnet_deployment.json      # Public Testnet contract IDs & 18 confirmed tx hashes
 ├── Dockerfile & docker-compose.yml

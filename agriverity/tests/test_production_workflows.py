@@ -318,3 +318,88 @@ def test_observation_review_and_offline_loss_conflict_accepted_incoming(client):
     home = client.get("/")
     assert home.status_code == 200
     assert "/static/media/icon.svg" in home.text
+
+
+def test_public_overview_is_100_percent_live_db_driven_on_empty_and_populated_db(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from app.db import init_db
+    from app.main import app
+
+    fresh_db = tmp_path / "fresh_empty.db"
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{fresh_db}")
+    monkeypatch.setenv("AUTH_ENABLED", "false")
+    init_db()
+    fresh_client = TestClient(app)
+
+    # 1. On a completely fresh empty DB, public overview succeeds with zero static mock rows
+    empty_pub = fresh_client.get("/api/public/overview")
+    assert empty_pub.status_code == 200
+    ep = empty_pub.json()
+    assert ep["estimator_models"] == []
+    assert ep["featured_outcome"] is None
+    assert ep["public_projects"] == []
+    assert ep["ledger_balanced"] is True
+
+    # 2. Adding a live commodity + matching intervention + evidence dynamically populates estimator_models
+    ev = fresh_client.post(
+        "/api/evidence",
+        json={
+            "title": "Cassava Solar Chip Drying Study",
+            "source_org": "IITA",
+            "commodity": "Cassava",
+            "stage": "drying",
+            "evidence_class": "direct_measurement",
+            "licence": "CC BY 4.0",
+        },
+    )
+    assert ev.status_code == 200
+    ev_id = ev.json()["id"]
+
+    cm = fresh_client.post(
+        "/api/commodities",
+        json={
+            "name": "Cassava",
+            "category": "tuber",
+            "perishability_class": "very_high",
+            "reference_price_usd_per_kg": 0.55,
+        },
+    )
+    assert cm.status_code == 200
+
+    iv = fresh_client.post(
+        "/api/interventions",
+        json={
+            "name": "Solar Cassava Chip Dryer",
+            "category": "drying",
+            "suitable_commodities": ["Cassava"],
+            "suitable_stages": ["drying"],
+            "estimated_cost": 1800,
+            "expected_loss_reduction_min_pct": 40.0,
+            "expected_loss_reduction_max_pct": 60.0,
+            "evidence_ids": [ev_id],
+            "evidence_strength": "moderate",
+        },
+    )
+    assert iv.status_code == 200
+
+    pop_pub = fresh_client.get("/api/public/overview")
+    assert pop_pub.status_code == 200
+    models = pop_pub.json()["estimator_models"]
+    assert len(models) == 1
+    assert models[0]["commodity"] == "Cassava"
+    assert models[0]["price_per_kg"] == 0.55
+    assert "IITA" in models[0]["source_note"]
+
+    # 3. Dynamically verify EVERY parameterless GET route on the FastAPI app returns HTTP 200
+    checked = 0
+    for route in app.routes:
+        methods = getattr(route, "methods", None) or set()
+        path = getattr(route, "path", "")
+        if "GET" not in methods or "{" in path:
+            continue
+        if path in {"/openapi.json", "/docs", "/docs/oauth2-redirect", "/redoc", "/api/stellar/live-overview"}:
+            continue
+        r = fresh_client.get(path)
+        assert r.status_code == 200, f"Endpoint {path} failed: {r.status_code} {r.text}"
+        checked += 1
+    assert checked >= 38
