@@ -359,6 +359,23 @@
     review_decision: "Audit Decision",
     dispute_opened: "Dispute Flagged",
     dispute_resolved: "Dispute Resolved",
+    // Entity types in activity logs & audit seals
+    stellar_wallet: "Treasury Account",
+    chain_commitment: "Audit Seal",
+    funding_agreement: "Funding Pool",
+    funding_transaction: "Payment Entry",
+    loss_assessment: "Crop Loss Record",
+    verification_case: "Review Case",
+    warehouse_receipt: "Storage Receipt",
+    insurance_claim: "Crop Insurance Claim",
+    sensor_device: "Field Sensor",
+    sync_conflict: "Sync Conflict",
+    db_backup: "Database Backup",
+    evidence_source: "Research Study",
+    evidence_claim: "Research Finding",
+    evidence_attachment: "Field Document",
+    project_milestone: "Project Milestone",
+    operational_issue: "Site Issue",
   };
 
   function humanLabel(val) {

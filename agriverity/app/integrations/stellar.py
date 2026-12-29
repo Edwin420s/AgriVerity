@@ -472,8 +472,8 @@ def quote_anchor_settlement(data: dict[str, Any]) -> dict[str, Any]:
         "kyc_requirement": anchor["kyc_requirement"],
         "live_settlement_ready": anchor["operational_status"] == "testnet_active",
         "disclaimer": (
-            "Indicative capability preview only. Live fiat conversion (M-Pesa/bank) requires an active "
-            "licensed SEP-10/12/24/38 anchor integration and binding provider quote."
+            "Indicative preview only. Live local currency conversion (M-Pesa/bank) requires an active "
+            "licensed local payment partner agreement and binding FX quote at payout time."
         ),
     }
 

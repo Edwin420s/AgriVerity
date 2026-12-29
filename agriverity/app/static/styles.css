@@ -574,23 +574,37 @@ textarea { min-height: 78px; resize: vertical; }
 }
 @keyframes shimmer { 0% { background-position: 200% 0; } 100% { background-position: -200% 0; } }
 
+.pub-hero > *, .showcase-split > *, .grid-2 > *, .grid-3 > *, .solution-grid > *, .pilot-grid > *, .pillar-grid > *, .evidence-grid > * { min-width: 0; }
+.panel svg, .pub-section svg { max-width: 100%; height: auto; }
+
 @media (max-width: 1080px) {
   .pub-hero, .auth-screen, .pillar-grid, .pilot-grid, .evidence-grid, .showcase-split, .solution-grid, .grid-2, .grid-3 { grid-template-columns: 1fr; }
-  .flow-steps { grid-template-columns: repeat(2, 1fr); }
+  .flow-steps { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .app-shell { grid-template-columns: 1fr; }
   .app-sidebar { height: auto; position: static; border-right: 0; border-bottom: 1px solid var(--line); }
   .sidebar-scroll { display: flex; gap: 4px; overflow-x: auto; padding: 8px 12px; }
   .nav-group { display: none; }
   .app-sidebar .nav-btn { width: auto; white-space: nowrap; }
-  .stats-grid { grid-template-columns: repeat(2, 1fr); }
+  .stats-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 780px) {
   .pub-links { display: none; }
   .pub-mobile-nav { display: flex; }
 }
 @media (max-width: 640px) {
-  .pub-hero h1 { font-size: 31px; }
-  .demo-roles-grid, .form-grid, .form-grid.cols-3, .conflict-diff { grid-template-columns: 1fr; }
+  .pub-nav-inner { padding: 0 10px; gap: 6px; }
+  .pub-nav .brand-tag { display: none; }
+  .pub-nav .brand-name { font-size: 16px; }
+  .pub-actions { gap: 4px; }
+  .pub-actions button.btn { padding: 6px 8px; font-size: 11.5px; }
+  .pub-actions [data-theme-toggle] { display: none; }
+  .pub-container { padding: 20px 14px 48px; }
+  .pub-hero { padding: 8px 0 24px; gap: 22px; }
+  .pub-hero h1 { font-size: 29px; letter-spacing: -0.8px; }
+  .pub-hero .pill { white-space: normal; line-height: 1.35; }
+  .roi-kpis, .demo-roles-grid, .form-grid, .form-grid.cols-3, .conflict-diff { grid-template-columns: 1fr; }
+  .roi-calc, .panel, .proof-card, .cta-band, .sol-card, .showcase-visual-card { padding: 16px; }
+  form[style*="display:flex"] { flex-wrap: wrap; }
   .full { grid-column: auto; }
   .app-content { padding: 16px; }
 }

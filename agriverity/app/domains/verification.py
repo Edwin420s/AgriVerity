@@ -55,7 +55,7 @@ def create_verification(data: dict[str, Any], actor: dict[str, Any]) -> dict[str
     default_checklist = data.get("checklist") or [
         {"item": "Baseline measurement provenance checked", "passed": False},
         {"item": "Follow-up sampling & methodology verified", "passed": False},
-        {"item": "Attachment SHA-256 checksums intact", "passed": False},
+        {"item": "Uploaded field files & weighing sheets verified intact", "passed": False},
         {"item": "Reviewer independence confirmed (no conflict of interest)", "passed": False},
     ]
     with transaction() as c:

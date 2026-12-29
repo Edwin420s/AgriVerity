@@ -107,7 +107,7 @@ def seed(force: bool = False) -> None:
     for u in [
         {
             "email": "admin@agriverity.org",
-            "full_name": "Edwin Mwangi (Platform Admin)",
+            "full_name": "Edwin Mwangi",
             "password": "AgriVerity2026!",
             "role": "admin",
             "org_id": org_coop["id"],
