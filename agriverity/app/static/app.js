@@ -2250,13 +2250,15 @@
       b.onclick = () => {
         const [pid, iid] = b.dataset.resIssue.split(":");
         openModal(`Resolve Operational Issue #${iid}`, `<form id="res-iss-form" class="form-grid">
-          <label class="full">Resolution Notes *<textarea name="resolution" required></textarea></label>
+          <label class="full">Resolution Notes *<textarea name="resolution" required minlength="3" placeholder="Describe how the issue was resolved…"></textarea></label>
           <div class="full actions"><button class="btn primary" type="submit">Mark Resolved</button></div>
         </form>`);
         $("#res-iss-form").onsubmit = async (e) => {
           e.preventDefault();
-          await api(`/api/projects/${pid}/issues/${iid}/resolve`, { method: "POST", body: JSON.stringify(Object.fromEntries(new FormData(e.target).entries())) });
-          closeModal(); toast("Operational issue resolved"); renderProjects();
+          try {
+            await api(`/api/projects/${pid}/issues/${iid}/resolve`, { method: "POST", body: JSON.stringify(Object.fromEntries(new FormData(e.target).entries())) });
+            closeModal(); toast("Operational issue resolved"); renderProjects();
+          } catch (err) { toast(err.message, "error"); }
         };
       };
     });

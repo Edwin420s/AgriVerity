@@ -60,15 +60,20 @@ def query_research_assistant(
         for t in set(toks):
             df[t] += 1
 
+    comm_l = (commodity or "").strip().lower()
     scored_evidence = []
     for e, toks in zip(ev_rows, docs_tokens):
+        if comm_l:
+            ev_comm_blob = f"{e.get('commodity', '')} {e.get('title', '')} {e.get('findings_summary', '')} {e.get('notes', '')}".lower()
+            if comm_l not in ev_comm_blob:
+                continue
         tf = Counter(toks)
         score = 0.0
         for qt in query_tokens:
             if tf[qt] > 0:
                 idf = math.log((n_docs + 1) / (df[qt] + 1)) + 1.0
                 score += (1.0 + math.log(tf[qt])) * idf
-        if commodity and commodity.lower() in (e.get("commodity") or "").lower():
+        if comm_l and comm_l in (e.get("commodity") or "").lower():
             score += 3.0
         if stage and stage.lower() in (e.get("stage") or "").lower():
             score += 2.5
@@ -83,8 +88,10 @@ def query_research_assistant(
     matched_interventions = []
     for iv in iv_rows:
         blob = f"{iv['name']} {iv['category']} {iv['mechanism']} {' '.join(iv.get('suitable_commodities', []))} {' '.join(iv.get('suitable_stages', []))}".lower()
+        if comm_l and comm_l not in blob:
+            continue
         overlap = sum(1 for qt in set(query_tokens) if qt in blob)
-        if commodity and any(commodity.lower() in c.lower() for c in iv.get("suitable_commodities", [])):
+        if comm_l and any(comm_l in c.lower() for c in iv.get("suitable_commodities", [])):
             overlap += 3
         if overlap > 0:
             matched_interventions.append((overlap, iv))

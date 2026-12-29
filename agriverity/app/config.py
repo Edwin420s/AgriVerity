@@ -31,7 +31,7 @@ class Settings:
             if o.strip()
         ]
     )
-    rate_limit_per_minute: int = int(os.getenv("RATE_LIMIT_PER_MINUTE", "300"))
+    rate_limit_per_minute: int = int(os.getenv("RATE_LIMIT_PER_MINUTE", "600"))
 
     # Stellar / Soroban configuration
     stellar_enabled: bool = os.getenv("STELLAR_ENABLED", "false").lower() == "true"

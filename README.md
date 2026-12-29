@@ -179,7 +179,7 @@ Copy `agriverity/.env.example` to `agriverity/.env`. All pre-populated contract 
 | `JWT_SECRET` | `change-this-to-a-long-random-secret-in-production` | HS256 JWT signing secret (replace with 32+ byte random value in production) |
 | `JWT_EXP_MINUTES` | `720` | Access token lifetime in minutes |
 | `ALLOWED_ORIGINS` | `http://127.0.0.1:8000,http://localhost:8000` | Explicit CORS origin whitelist |
-| `RATE_LIMIT_PER_MINUTE` | `300` | Sliding-window per-client request rate limit |
+| `RATE_LIMIT_PER_MINUTE` | `600` | Sliding-window per-client request rate limit |
 | `STELLAR_ENABLED` | `true` | Enables Stellar/Soroban settlement verification & audit seal integration |
 | `STELLAR_NETWORK` | `testnet` | Target settlement network (`testnet` or `mainnet`) |
 | `STELLAR_RPC_URL` | `https://soroban-testnet.stellar.org` | Soroban JSON-RPC endpoint |
