@@ -481,45 +481,6 @@
     else renderPublicVerify();
   }
 
-  const CROP_PRESETS = [
-    {
-      id: "maize",
-      label: "Maize · Hermetic Storage",
-      baselineLossPct: 18.5,
-      reducedLossPct: 7.2,
-      pricePerKg: 0.42,
-      co2Factor: 0.5,
-      source: "Ceres2030 & APHLIS published studies (requires drying grain to <=13.0% moisture before sealing).",
-    },
-    {
-      id: "potatoes",
-      label: "Irish Potatoes · Rigid Crates",
-      baselineLossPct: 22.0,
-      reducedLossPct: 11.4,
-      pricePerKg: 0.38,
-      co2Factor: 0.35,
-      source: "IFPRI 2025 Kenya potato value-chain findings (cuts transport skin abrasion and soft rot).",
-    },
-    {
-      id: "tomatoes",
-      label: "Tomatoes · Cool Chambers",
-      baselineLossPct: 24.0,
-      reducedLossPct: 13.5,
-      pricePerKg: 0.65,
-      co2Factor: 0.45,
-      source: "FAO post-harvest horticulture trials (best suited to dry/semi-arid hubs; limited cooling in very humid zones).",
-    },
-    {
-      id: "beans",
-      label: "Dry Beans · Solar Dryer + Bags",
-      baselineLossPct: 15.0,
-      reducedLossPct: 5.5,
-      pricePerKg: 0.88,
-      co2Factor: 0.55,
-      source: "Ceres2030 legume storage evidence (prevents bruchid damage without chemical fumigants).",
-    },
-  ];
-
   async function quickRoleSignIn(roleKey, triggerBtn = null) {
     const acct = DEMO_ACCOUNTS.find((a) => a.role === roleKey);
     if (!acct) { renderAuthScreen("login"); return; }
@@ -537,7 +498,7 @@
       toast(`Signed in as ${me.name} (${acct.label})`);
       enterAuthenticatedWorkspace((ROLE_CONFIG[me.role] || ROLE_CONFIG.viewer).defaultView);
     } catch (err) {
-      if (triggerBtn) { triggerBtn.disabled = false; triggerBtn.textContent = "Launch Demo →"; }
+      if (triggerBtn) { triggerBtn.disabled = false; triggerBtn.textContent = "Launch Workspace →"; }
       toast(err.message, "error");
       renderAuthScreen("login");
     }
@@ -547,8 +508,10 @@
     const d = STATE.publicData;
     const c = d.counts;
     const escSum = d.escrow_summary || {};
-    const sampleDigest = (d.public_commitments[0] && d.public_commitments[0].digest) || "";
-    const sampleReceipt = "620dc45f12b1e3bf8fafef89647a875152af46654aff07ab627d67f892659f1a";
+    const feat = d.featured_outcome || null;
+    const models = d.estimator_models || [];
+    const sampleDigest = (feat && feat.audit_digest) || (d.public_commitments[0] && d.public_commitments[0].digest) || "";
+    const sampleReceipt = (feat && feat.receipt_hash) || (d.public_commitments.find((x) => x.tx_hash)?.tx_hash) || "";
     const pubProjects = d.public_projects || [];
 
     $("#pub-main").innerHTML = `
@@ -582,9 +545,15 @@
             <div class="proof-metric"><small>Verified Payouts</small><strong>$${fmtNum(escSum.released, 0)}</strong></div>
           </div>
           <div class="proof-tx-box">
-            <div style="opacity:0.78;margin-bottom:4px">Verified Pilot Outcome · Nakuru Maize Storage (18.5% → 7.2% Loss)</div>
-            <div class="mono" style="margin-bottom:6px">Receipt: ${shortHash(sampleReceipt)} ${copyBtn(sampleReceipt)}</div>
-            <a href="#verify" id="proof-verify-link">Verify Official Payout Receipt →</a>
+            ${feat ? `
+              <div style="opacity:0.78;margin-bottom:4px">Verified Outcome · ${esc(feat.project_name)}${feat.baseline_loss_pct != null && feat.verified_loss_pct != null ? ` (${feat.baseline_loss_pct}% → ${feat.verified_loss_pct}% Loss)` : ""}</div>
+              ${sampleReceipt ? `<div class="mono" style="margin-bottom:6px">Receipt: ${shortHash(sampleReceipt)} ${copyBtn(sampleReceipt)}</div>` : ""}
+              <a href="#verify" id="proof-verify-link">Verify Official Audit &amp; Payout Receipt →</a>
+            ` : `
+              <div style="opacity:0.78;margin-bottom:4px">Live Audit Ledger Ready</div>
+              <div class="small" style="opacity:0.85;margin-bottom:6px">Approved project outcomes and official payout receipts appear here automatically as programmes are verified.</div>
+              <a href="#verify" id="proof-verify-link">Open Public Record Verifier →</a>
+            `}
           </div>
         </div>
       </section>
@@ -609,7 +578,7 @@
         <div class="pub-section-head">
           <div>
             <h2>How AgriVerity Works &amp; Live Harvest Savings Estimator</h2>
-            <div class="muted">See how field measurements turn into verified escrow payouts — and model seasonal food saved and farmer income recovered for your crop.</div>
+            <div class="muted">See how field measurements turn into verified escrow payouts — modelled dynamically from live crop prices, documented solutions, and active programmes.</div>
           </div>
         </div>
         <div class="showcase-split">
@@ -626,29 +595,33 @@
           </div>
 
           <div class="roi-calc">
-            <div>
-              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
-                <h3 style="margin:0;font-size:17px">Interactive Post-Harvest Savings Estimator</h3>
-                <span class="pill blue">Illustrative Model</span>
+            ${models.length ? `
+              <div>
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+                  <h3 style="margin:0;font-size:17px">Live Post-Harvest Savings Estimator</h3>
+                  <span class="pill blue" id="roi-basis-pill">Live Catalog Data</span>
+                </div>
+                <div class="crop-pills" id="crop-pills">
+                  ${models.map((m, i) => `<button type="button" class="${i === 0 ? "active" : ""}" data-crop-idx="${i}">${esc(m.label)}</button>`).join("")}
+                </div>
+                <div style="display:flex;justify-content:space-between;align-items:center;font-size:13px">
+                  <span class="muted">Cooperative Seasonal Harvest Volume</span>
+                  <b id="roi-vol-label">50 tonnes (50,000 kg)</b>
+                </div>
+                <input type="range" id="roi-vol-slider" class="roi-range" min="10" max="250" step="5" value="50" />
+                <div class="roi-kpis" id="roi-kpis"></div>
+                <div class="card-item" style="margin:0;padding:12px 14px">
+                  <div class="small" id="roi-rbf-tier"></div>
+                  <div class="small muted" id="roi-caveat" style="margin-top:4px"></div>
+                </div>
               </div>
-              <div class="crop-pills" id="crop-pills">
-                ${CROP_PRESETS.map((p, i) => `<button type="button" class="${i === 0 ? "active" : ""}" data-crop-idx="${i}">${esc(p.label)}</button>`).join("")}
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-top:16px;flex-wrap:wrap">
+                <span class="small muted">Need 3-scenario ROI &amp; comparison-farm analytics?</span>
+                <button class="btn sm primary" id="roi-open-analyst">Open Research Analyst Desk →</button>
               </div>
-              <div style="display:flex;justify-content:space-between;align-items:center;font-size:13px">
-                <span class="muted">Cooperative Seasonal Harvest Volume</span>
-                <b id="roi-vol-label">50 tonnes (50,000 kg)</b>
-              </div>
-              <input type="range" id="roi-vol-slider" class="roi-range" min="10" max="250" step="5" value="50" />
-              <div class="roi-kpis" id="roi-kpis"></div>
-              <div class="card-item" style="margin:0;padding:12px 14px">
-                <div class="small" id="roi-rbf-tier"></div>
-                <div class="small muted" id="roi-caveat" style="margin-top:4px"></div>
-              </div>
-            </div>
-            <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-top:16px;flex-wrap:wrap">
-              <span class="small muted">Need 3-scenario ROI &amp; comparison-farm analytics?</span>
-              <button class="btn sm primary" id="roi-open-analyst">Open Research Analyst Desk →</button>
-            </div>
+            ` : `
+              <div class="empty">Add crops in Crops &amp; Sites and solutions in Solution Finder to activate live seasonal savings modelling.</div>
+            `}
           </div>
         </div>
       </section>
@@ -817,44 +790,47 @@
       </footer>
     `;
 
-    // Interactive Crop Impact Estimator logic
-    let activeCropIdx = 0;
-    const updateEstimator = () => {
-      const p = CROP_PRESETS[activeCropIdx];
-      const tonnes = Number($("#roi-vol-slider").value || 50);
-      const kg = tonnes * 1000;
-      const deltaPct = +(p.baselineLossPct - p.reducedLossPct).toFixed(1);
-      const savedKg = Math.round(kg * (deltaPct / 100));
-      const revUsd = Math.round(savedKg * p.pricePerKg);
-      const co2Kg = Math.round(savedKg * p.co2Factor);
-      const rbfShare = deltaPct >= 10 ? 100 : deltaPct >= 4 ? Math.round(((deltaPct - 4) / 6) * 100) : 0;
+    // Interactive Crop Impact Estimator logic (driven 100% by live database models)
+    if (models.length) {
+      let activeCropIdx = 0;
+      const updateEstimator = () => {
+        const m = models[activeCropIdx] || models[0];
+        const tonnes = Number($("#roi-vol-slider").value || 50);
+        const kg = tonnes * 1000;
+        const deltaPct = +Math.max(0, m.baseline_loss_pct - m.reduced_loss_pct).toFixed(1);
+        const savedKg = Math.round(kg * (deltaPct / 100));
+        const revUsd = Math.round(savedKg * m.price_per_kg);
+        const co2Kg = Math.round(savedKg * m.co2_factor);
+        const rbfShare = deltaPct >= 10 ? 100 : deltaPct >= 4 ? Math.round(((deltaPct - 4) / 6) * 100) : 0;
 
-      $("#roi-vol-label").textContent = `${tonnes} tonnes (${kg.toLocaleString()} kg)`;
-      $("#roi-kpis").innerHTML = `
-        <div class="roi-kpi"><small>Loss Reduction</small><strong>${p.baselineLossPct}% → ${p.reducedLossPct}%</strong></div>
-        <div class="roi-kpi"><small>Harvest Saved</small><strong>${(savedKg / 1000).toFixed(1)} t</strong></div>
-        <div class="roi-kpi"><small>Income Recovered</small><strong>$${revUsd.toLocaleString()}</strong></div>
-      `;
-      $("#roi-rbf-tier").innerHTML = `<b>Outcome-Verified Payout Unlock:</b> ${deltaPct} percentage-point verified reduction → <b>${rbfShare}% milestone unlock</b> · ~<b>${co2Kg.toLocaleString()} kg CO₂e</b> avoided.`;
-      $("#roi-caveat").textContent = `Evidence note: ${p.source}`;
-    };
-    updateEstimator();
-    $("#roi-vol-slider").oninput = updateEstimator;
-    document.querySelectorAll("[data-crop-idx]").forEach((btn) => {
-      btn.onclick = () => {
-        activeCropIdx = Number(btn.dataset.cropIdx);
-        document.querySelectorAll("[data-crop-idx]").forEach((x) => x.classList.toggle("active", x === btn));
-        updateEstimator();
+        $("#roi-basis-pill").textContent = m.basis || "Live Catalog Data";
+        $("#roi-vol-label").textContent = `${tonnes} tonnes (${kg.toLocaleString()} kg)`;
+        $("#roi-kpis").innerHTML = `
+          <div class="roi-kpi"><small>Loss Reduction</small><strong>${m.baseline_loss_pct}% → ${m.reduced_loss_pct}%</strong></div>
+          <div class="roi-kpi"><small>Harvest Saved</small><strong>${(savedKg / 1000).toFixed(1)} t</strong></div>
+          <div class="roi-kpi"><small>Income Recovered (@ $${fmtNum(m.price_per_kg, 2)}/kg)</small><strong>$${revUsd.toLocaleString()}</strong></div>
+        `;
+        $("#roi-rbf-tier").innerHTML = `<b>Outcome-Verified Payout Unlock:</b> ${deltaPct} percentage-point verified reduction → <b>${rbfShare}% milestone unlock</b> · ~<b>${co2Kg.toLocaleString()} kg CO₂e</b> avoided.`;
+        $("#roi-caveat").textContent = m.source_note ? `Evidence & prerequisites: ${m.source_note}` : "Grounded in stored commodity catalog and documented interventions.";
       };
-    });
+      updateEstimator();
+      $("#roi-vol-slider").oninput = updateEstimator;
+      document.querySelectorAll("[data-crop-idx]").forEach((btn) => {
+        btn.onclick = () => {
+          activeCropIdx = Number(btn.dataset.cropIdx);
+          document.querySelectorAll("[data-crop-idx]").forEach((x) => x.classList.toggle("active", x === btn));
+          updateEstimator();
+        };
+      });
+    }
 
     $("#hero-signin").onclick = () => renderAuthScreen("login");
     $("#hero-verify").onclick = () => { STATE.publicView = "verify"; renderPublicShell(); };
-    $("#proof-verify-link").onclick = (e) => { e.preventDefault(); STATE.publicView = "verify"; renderPublicShell(); };
+    if ($("#proof-verify-link")) $("#proof-verify-link").onclick = (e) => { e.preventDefault(); STATE.publicView = "verify"; renderPublicShell(); };
     $("#adv-btn-contracts").onclick = () => { STATE.publicView = "stellar-proof"; renderPublicShell(); };
     $("#adv-btn-demo").onclick = () => renderAuthScreen("login");
     if ($("#pilots-open-all")) $("#pilots-open-all").onclick = () => renderAuthScreen("login");
-    $("#roi-open-analyst").onclick = (e) => quickRoleSignIn("analyst", e.currentTarget);
+    if ($("#roi-open-analyst")) $("#roi-open-analyst").onclick = (e) => quickRoleSignIn("analyst", e.currentTarget);
     $("#cta-signin").onclick = () => renderAuthScreen("login");
     $("#cta-signup").onclick = () => renderAuthScreen("register");
     document.querySelectorAll("[data-quick-role]").forEach((btn) => {
@@ -954,8 +930,9 @@
 
   function renderPublicVerify() {
     const comms = STATE.publicData.public_commitments || [];
-    const sampleDigest = (comms[0] && comms[0].digest) || "";
-    const sampleReceipt = "620dc45f12b1e3bf8fafef89647a875152af46654aff07ab627d67f892659f1a";
+    const feat = STATE.publicData.featured_outcome || null;
+    const sampleDigest = (feat && feat.audit_digest) || (comms[0] && comms[0].digest) || "";
+    const sampleReceipt = (feat && feat.receipt_hash) || (comms.find((x) => x.tx_hash)?.tx_hash) || "";
 
     $("#pub-main").innerHTML = `
       <div class="page-head">
@@ -1096,8 +1073,8 @@
               <h2 style="margin:0 0 6px;font-size:21px">Welcome back</h2>
               <p class="small muted" style="margin:0 0 18px">Sign in with your account credentials or pick any role card on the left.</p>
               <form id="login-form" class="form-grid">
-                <label class="full">Work Email<input name="email" type="email" required value="admin@agriverity.org" autocomplete="email" /></label>
-                <label class="full">Password<input name="password" type="password" required value="AgriVerity2026!" autocomplete="current-password" /></label>
+                <label class="full">Work Email<input name="email" type="email" required placeholder="you@organisation.org" autocomplete="email" /></label>
+                <label class="full">Password<input name="password" type="password" required placeholder="Enter your password" autocomplete="current-password" /></label>
                 <div class="full" style="margin-top:4px"><button class="btn lg primary" style="width:100%" type="submit">Sign In to Workspace →</button></div>
               </form>
             ` : `
@@ -3037,7 +3014,7 @@
     const openAgrModal = () => {
       openModal("Create Project Funding / Escrow Pool", `<form id="agr-form" class="form-grid">
         <label class="full">Select Project *<select name="project_id" required>${projs.map((p) => `<option value="${p.id}">#${p.id} — ${esc(p.name)} (${esc(p.commodity)})</option>`).join("")}</select></label>
-        <label class="full">Funding Pool Name *<input name="title" required value="Nakuru Maize Storage Outcome Fund" /></label>
+        <label class="full">Funding Pool Name *<input name="title" required placeholder="e.g., Seasonal Grain Storage Outcome Fund" /></label>
         <label>Lead Funder<input name="funder_name" value="${esc(STATE.user.organisation_name)}" /></label>
         <label>Currency<select name="asset_code"><option value="USDC">US Dollar Digital (USDC)</option><option value="EURC">Euro Digital (EURC)</option><option value="XLM">Pilot Network Unit</option></select></label>
         <label>Total Budget *<input name="total_budget" type="number" step="any" required value="25000" /></label>
@@ -3296,7 +3273,7 @@
           <div class="panel">
             <h2>Verify an Official Payout Receipt</h2>
             <form id="tx-verify-form" style="display:flex;gap:8px;margin-bottom:10px">
-              <input name="tx_hash" placeholder="Paste 64-character payout receipt reference…" value="${esc(comms.find((c) => c.tx_hash)?.tx_hash || "620dc45f12b1e3bf8fafef89647a875152af46654aff07ab627d67f892659f1a")}" required />
+              <input name="tx_hash" placeholder="Paste 64-character payout receipt reference…" value="${esc(events.find((e) => e.event_topic === "ms_rel" && e.tx_hash)?.tx_hash || comms.find((c) => c.tx_hash)?.tx_hash || events.find((e) => e.tx_hash)?.tx_hash || "")}" required />
               <button class="btn blue" type="submit">Check Receipt</button>
             </form>
             <div id="tx-verify-out" class="small muted">Confirms external payment finality and official confirmation sequence.</div>
@@ -3519,15 +3496,29 @@
 
   // ── VIEW 13: OFFLINE FIELD SYNC ─────────────────────────────────────────────
   async function renderOffline() {
-    const conflicts = await api("/api/sync/conflicts");
+    let conflicts = [];
+    let liveComms = [];
+    let liveGeos = [];
+    try {
+      [conflicts, liveComms, liveGeos] = await Promise.all([
+        api("/api/sync/conflicts"),
+        api("/api/commodities").catch(() => []),
+        api("/api/geographies").catch(() => []),
+      ]);
+      if (liveComms.length) localStorage.setItem("av_cached_comms", JSON.stringify(liveComms));
+      if (liveGeos.length) localStorage.setItem("av_cached_geos", JSON.stringify(liveGeos));
+    } catch (_) {
+      liveComms = JSON.parse(localStorage.getItem("av_cached_comms") || "[]");
+      liveGeos = JSON.parse(localStorage.getItem("av_cached_geos") || "[]");
+    }
     $("#app-root").innerHTML = `
       ${STATE.user.role === "field_officer" ? roleBannerHtml(`<button class="btn-on-dark-solid" onclick="window._nav('losses')">Record Field Loss →</button><button class="btn-on-dark" onclick="window._nav('lots')">Print Batch QR →</button>`) : ""}
       <div class="page-head">
         <div><h1>Offline Field Mode &amp; Sync</h1><p>Keep working in rural areas with no mobile signal — records save safely on this device and merge without overwriting conflicting field measurements.</p></div>
         <div style="display:flex;gap:8px;flex-wrap:wrap">
           <button class="btn" id="btn-toggle-off">${STATE.offlineSimulated ? "Reconnect Online" : "Simulate Offline Mode"}</button>
-          <button class="btn" id="btn-queue-sample">＋ Queue Sample Moisture Check</button>
-          <button class="btn" id="btn-queue-loss">＋ Queue Sample Crop Loss</button>
+          <button class="btn" id="btn-queue-obs">＋ Record Offline Sensor / Moisture Check</button>
+          <button class="btn" id="btn-queue-loss">＋ Record Offline Crop Loss</button>
           <button class="btn primary" id="btn-sync-now">⟳ Upload Pending Queue (${STATE.offlineQueue.length})</button>
         </div>
       </div>
@@ -3541,7 +3532,7 @@
             <div class="small muted" style="margin-top:3px">${q.entity_type === "observation" ? `${esc(humanLabel(q.payload.property))}: ${q.payload.value} ${esc(q.payload.unit)} · ${esc(q.payload.location || "")}` : `${esc(humanLabel(q.payload.stage))}: ${q.payload.initial_quantity} → ${q.payload.remaining_quantity} ${esc(q.payload.unit)}`}</div>
           </div>
           <button class="btn sm danger" data-drop-q="${idx}">Remove</button>
-        </div>`).join("") || `<div class="empty">No offline records waiting. Turn on "Simulate Offline Mode" or queue a sample reading above to test rural offline sync.</div>`}
+        </div>`).join("") || `<div class="empty">No offline records waiting. Record an offline moisture check or crop loss above — records stay safely saved on this device until synced.</div>`}
       </div>
 
       <div class="panel">
@@ -3570,23 +3561,65 @@
       </div>
     `;
     $("#btn-toggle-off").onclick = () => { STATE.offlineSimulated = !STATE.offlineSimulated; updateAppChrome(); renderOffline(); };
-    $("#btn-queue-sample").onclick = () => {
-      STATE.offlineQueue.push({
-        client_uuid: `field-obs-${Date.now()}`,
-        entity_type: "observation",
-        client_timestamp: new Date().toISOString(),
-        payload: { subject: "Field Grain Bag Batch #7", property: "moisture_content", value: 12.8, unit: "%", method: "manual", location: "Nakuru Collection Centre" },
-      });
-      saveQueue(); toast("Moisture check saved to device offline queue"); renderOffline();
+    $("#btn-queue-obs").onclick = () => {
+      openModal("Record Offline Moisture / Sensor Check", `<form id="off-obs-form" class="form-grid">
+        <label class="full">Batch / Storage Unit Checked *<input name="subject" required placeholder="e.g., Silo Bay 3 — Bag Batch #12" /></label>
+        <label>Property Measured<select name="property"><option value="moisture_content">Grain Moisture (%)</option><option value="temperature">Temperature (°C)</option><option value="relative_humidity">Relative Humidity (%)</option><option value="aflatoxin_ppb">Aflatoxin (ppb)</option></select></label>
+        <label>Measured Value *<input name="value" type="number" step="any" required placeholder="12.6" /></label>
+        <label>Unit<input name="unit" value="%" required /></label>
+        <label>Location / Hub<input name="location" list="off-geo-list" placeholder="Collection centre or warehouse" /></label>
+        <datalist id="off-geo-list">${liveGeos.map((g) => `<option value="${esc(g.region || g.country)} (${esc(g.country)})"></option>`).join("")}</datalist>
+        <div class="full actions"><button class="btn primary" type="submit">Save to Device Queue</button></div>
+      </form>`);
+      $("#off-obs-form").onsubmit = (e) => {
+        e.preventDefault();
+        const d = Object.fromEntries(new FormData(e.target).entries());
+        STATE.offlineQueue.push({
+          client_uuid: `field-obs-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          entity_type: "observation",
+          client_timestamp: new Date().toISOString(),
+          payload: { subject: d.subject, property: d.property, value: Number(d.value), unit: d.unit, method: "manual", location: d.location || "" },
+        });
+        saveQueue(); closeModal(); toast("Field reading saved locally to device queue"); renderOffline();
+      };
     };
     $("#btn-queue-loss").onclick = () => {
-      STATE.offlineQueue.push({
-        client_uuid: `field-loss-${Date.now()}`,
-        entity_type: "loss_assessment",
-        client_timestamp: new Date().toISOString(),
-        payload: { commodity: "Maize", stage: "drying", country: "Kenya", region: "Nakuru", initial_quantity: 1200, remaining_quantity: 1110, unit: "kg", estimated_value_loss: 38, currency: "USD", cause: "Rain shower during open drying", provenance_class: "direct_measurement" },
-      });
-      saveQueue(); toast("Crop loss record saved to device offline queue"); renderOffline();
+      openModal("Record Offline Crop Loss Assessment", `<form id="off-loss-form" class="form-grid">
+        <label>Crop / Commodity *<input name="commodity" list="off-comm-list" required placeholder="Select or enter crop" /></label>
+        <datalist id="off-comm-list">${liveComms.map((c) => `<option value="${esc(c.name)}"></option>`).join("")}</datalist>
+        <label>Value-Chain Stage<select name="stage"><option value="harvest">Harvest</option><option value="drying">Drying</option><option value="storage" selected>Storage</option><option value="transport">Transport</option><option value="sorting_grading">Sorting &amp; Grading</option><option value="wholesale">Wholesale</option></select></label>
+        <label>Country *<input name="country" required placeholder="e.g., Kenya" /></label>
+        <label>Region / Hub<input name="region" placeholder="e.g., Nakuru" /></label>
+        <label>Starting Weight *<input name="initial_quantity" type="number" step="any" required placeholder="1000" /></label>
+        <label>Remaining Good Weight *<input name="remaining_quantity" type="number" step="any" required placeholder="920" /></label>
+        <label>Unit<select name="unit"><option value="kg">kg</option><option value="tonnes">tonnes</option></select></label>
+        <label>Est. Value Lost (USD)<input name="estimated_value_loss" type="number" step="any" placeholder="0" /></label>
+        <label class="full">Observed Cause<input name="cause" placeholder="e.g., Late rain during sun-drying or pest damage" /></label>
+        <div class="full actions"><button class="btn primary" type="submit">Save to Device Queue</button></div>
+      </form>`);
+      $("#off-loss-form").onsubmit = (e) => {
+        e.preventDefault();
+        const d = Object.fromEntries(new FormData(e.target).entries());
+        STATE.offlineQueue.push({
+          client_uuid: `field-loss-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          entity_type: "loss_assessment",
+          client_timestamp: new Date().toISOString(),
+          payload: {
+            commodity: d.commodity,
+            stage: d.stage,
+            country: d.country,
+            region: d.region || "",
+            initial_quantity: Number(d.initial_quantity),
+            remaining_quantity: Number(d.remaining_quantity),
+            unit: d.unit || "kg",
+            estimated_value_loss: d.estimated_value_loss ? Number(d.estimated_value_loss) : 0,
+            currency: "USD",
+            cause: d.cause || "",
+            provenance_class: "direct_measurement",
+          },
+        });
+        saveQueue(); closeModal(); toast("Crop loss saved locally to device queue"); renderOffline();
+      };
     };
     document.querySelectorAll("[data-drop-q]").forEach((b) => {
       b.onclick = () => {
@@ -3773,7 +3806,7 @@
     $("#btn-new-wh").onclick = () => {
       openModal("Add Partner Notification Endpoint", `<form id="wh-form" class="form-grid">
         <label>Partner / Integration Name *<input name="name" required placeholder="Cooperative ERP Sync" /></label>
-        <label>Destination URL (HTTPS) *<input name="target_url" required value="https://example.org/webhooks/agriverity" /></label>
+        <label>Destination URL (HTTPS) *<input name="target_url" required placeholder="https://your-partner-system.org/webhooks/agriverity" /></label>
         <label class="full">Events to Deliver (comma-separated, or *)<input name="event_types" value="milestone.released,verification.approved,observation.flagged" /></label>
         <div class="full actions"><button class="btn primary" type="submit">Create Alert Endpoint</button></div>
       </form>`);
