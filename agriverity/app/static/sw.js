@@ -1,4 +1,4 @@
-const CACHE_NAME = "agriverity-pwa-v15";
+const CACHE_NAME = "agriverity-pwa-v16";
 const SHELL_ASSETS = [
   "/",
   "/manifest.json",

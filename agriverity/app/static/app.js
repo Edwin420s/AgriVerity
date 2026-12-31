@@ -1385,14 +1385,15 @@
   }
 
   async function connectWalletModal() {
-    const hasExt = typeof window.freighterApi !== "undefined";
+    const extApi = window.varial || window.varialApi || window.freighterApi;
+    const hasExt = typeof extApi !== "undefined";
     openModal("Link External Settlement Account", `
       <div class="notice info">
         <b>Non-Custodial Treasury Security:</b> AgriVerity NEVER asks for or stores private signing keys. Link an external treasury signer or enter a public settlement account ID to verify live balances.
       </div>
       ${hasExt ? `<button class="btn primary" id="btn-freighter-native" style="margin-bottom:12px">Connect Browser Treasury Signer</button>` : `<p class="small muted">Enter any organisation or cooperative public settlement account ID below to verify balances.</p>`}
       <form id="manual-wallet-form" class="form-grid">
-        <label class="full">Public Settlement Account ID<input name="public_key" required minlength="56" maxlength="56" value="${esc(STATE.connectedWallet || STATE.user?.stellar_address || "GBVEUJPIFGZWXAJIXJ5EACDWXKEZLPSYW2YSUDMLV2HPT3SXADI42DE6")}" /></label>
+        <label class="full">Public Settlement Account ID<input name="public_key" required minlength="56" maxlength="56" value="${esc(STATE.connectedWallet || STATE.user?.stellar_address || "")}" placeholder="Paste 56-character public account ID (starts with G or C)" /></label>
         <div class="full actions">
           ${STATE.connectedWallet ? `<button type="button" class="btn danger" id="btn-wallet-disconnect">Unlink Account</button>` : ""}
           <button type="submit" class="btn primary">Link &amp; Check Balance</button>
@@ -1404,7 +1405,7 @@
     if (hasExt && $("#btn-freighter-native")) {
       $("#btn-freighter-native").onclick = async () => {
         try {
-          const res = await window.freighterApi.requestAccess();
+          const res = await extApi.requestAccess();
           const addr = typeof res === "string" ? res : res.address;
           STATE.connectedWallet = addr;
           localStorage.setItem("av_wallet", addr);

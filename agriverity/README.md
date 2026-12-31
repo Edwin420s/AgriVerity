@@ -24,8 +24,8 @@
   - [Complete Product Walkthrough (Public Portal + 15 Workspace Modules)](#complete-product-walkthrough)
   - [Instant Demo Access (6 Ready-to-Use Role Workspaces)](#instant-demo-access-6-role-workspaces)
   - [Market Readiness & Honest Governance](#market-readiness--honest-governance)
-- [Part II — Technical Architecture, Setup & Verification Guide](#part-ii--technical-architecture-setup--verification-guide)
-  - [Quick Start (One-Command Demo Launch)](#quick-start-one-command-demo-launch)
+- [Part II — Technical Architecture, How to Run & Verification Guide](#part-ii--technical-architecture-how-to-run--verification-guide)
+  - [How to Run](#how-to-run)
   - [Docker Compose Deployment](#docker-compose-deployment)
   - [Environment Variables (No Secrets Included)](#environment-variables-no-secrets-included)
   - [System Architecture & Trust Boundaries](#system-architecture--trust-boundaries)
@@ -132,15 +132,15 @@ AgriVerity is designed to earn institutional trust from day one:
 
 ---
 
-# Part II — Technical Architecture, Setup & Verification Guide
+# Part II — Technical Architecture, How to Run & Verification Guide
 
-## Quick Start (One-Command Demo Launch)
+## How to Run
 
 ### Prerequisites
 - **Python 3.11+** (verified on Python 3.12 and 3.15)
 - **Optional (smart contract compilation/testing)**: Rust toolchain (`cargo`, `wasm32v1-none` target) & Stellar CLI (`stellar`)
 
-### Local Setup & One-Command Start
+### Setup & One-Command Demo Start
 
 ```bash
 cd agriverity && python3 -m venv .venv && .venv/bin/pip install -r requirements.txt && cp -n .env.example .env && .venv/bin/python scripts/seed_demo.py && .venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000
